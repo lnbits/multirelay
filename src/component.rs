@@ -86,7 +86,7 @@ fn status(state: &Router, access: &Access) -> String {
             })
         })
         .collect();
-    json!({"public":access.public,"token":access.token,"relays":relays,"clients":state.clients.len(),"subscriptions":state.subs.len(),"probe":state.probe}).to_string()
+    json!({"public":access.public,"private":!access.private_disabled,"token":access.token,"relays":relays,"clients":state.clients.len(),"subscriptions":state.subs.len(),"probe":state.probe}).to_string()
 }
 
 fn error(message: &str) -> String {
@@ -247,17 +247,23 @@ impl Guest for Component {
         let mut state: Router = load("router");
         let mut access = access();
         match data["action"].as_str() {
-            Some("access") => {
-                let Some(public) = data["public"].as_bool() else {
-                    return error("Expected a public access setting");
+            Some(action @ ("access" | "private-access")) => {
+                let public = action == "access";
+                let key = if public { "public" } else { "private" };
+                let Some(enabled) = data[key].as_bool() else {
+                    return error("Expected a boolean access setting");
                 };
-                access.public = public;
+                if public {
+                    access.public = enabled;
+                } else {
+                    access.private_disabled = !enabled;
+                }
                 save("access", &access);
-                if !public {
+                if !enabled {
                     let ids: Vec<_> = state
                         .clients
                         .iter()
-                        .filter(|(_, c)| c.public)
+                        .filter(|(_, c)| c.public == public)
                         .map(|(id, _)| id.clone())
                         .collect();
                     for id in ids {

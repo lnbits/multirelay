@@ -15,16 +15,21 @@
       </header>
       <section>
         <h2>Client access</h2>
-        <label for="private-url">Private relay URL</label>
-        <button id="reveal" type="button" aria-pressed="false">
-          Show private URL
-        </button>
-        <div class="row">
-          <input id="private-url" type="password" readonly /><button
-            id="copy-private"
-          >
-            Copy</button
-          ><button id="rotate">Rotate token</button>
+        <label class="toggle"
+          ><input id="private" type="checkbox" /> Enable private access</label
+        >
+        <div id="private-link" hidden>
+          <label for="private-url">Private relay URL</label>
+          <button id="reveal" type="button" aria-pressed="false">
+            Show private URL
+          </button>
+          <div class="row">
+            <input id="private-url" type="password" readonly /><button
+              id="copy-private"
+            >
+              Copy</button
+            ><button id="rotate">Rotate token</button>
+          </div>
         </div>
         <label class="toggle"
           ><input id="public" type="checkbox" /> Enable public access</label

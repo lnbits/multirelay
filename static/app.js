@@ -81,6 +81,8 @@ async function refresh() {
     state.subscriptions +
     ' active subscriptions'
   field('public').checked = state.public
+  field('private').checked = state.private
+  field('private-link').hidden = !state.private
   field('public-link').hidden = !state.public
   field('public-url').value = address.href
   field('private-url').value =
@@ -131,6 +133,10 @@ field('add').onclick = () =>
   })
 field('public').onchange = () =>
   action(() => setAccess({action: 'access', public: field('public').checked}))
+field('private').onchange = () =>
+  action(() =>
+    setAccess({action: 'private-access', private: field('private').checked})
+  )
 field('rotate').onclick = () => action(() => setAccess({action: 'rotate'}))
 for (const key of ['public', 'private'])
   field('copy-' + key).onclick = () =>

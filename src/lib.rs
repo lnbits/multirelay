@@ -15,6 +15,8 @@ const PROBE: &str = "diagnostic";
 #[derive(Default, Serialize, Deserialize)]
 struct Access {
     public: bool,
+    #[serde(default)]
+    private_disabled: bool,
     token: String,
 }
 
@@ -22,7 +24,7 @@ impl Access {
     fn accepts(&self, token: Option<&str>) -> bool {
         match token {
             None => self.public,
-            Some(s) => !s.is_empty() && s == self.token,
+            Some(s) => !self.private_disabled && !s.is_empty() && s == self.token,
         }
     }
 }
@@ -490,6 +492,8 @@ mod tests {
         a.public = true;
         assert!(a.accepts(None));
         assert!(!a.accepts(Some("wrong")));
+        a.private_disabled = true;
+        assert!(a.accepts(None) && !a.accepts(Some("secret")));
     }
     #[test]
     fn validates_and_normalizes_relay_urls() {

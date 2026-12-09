@@ -195,7 +195,7 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         for asset_path in re.findall(r'(?:src|href)="([^"]+)"', html):
             assert (await api.get(asset_path)).status_code == 200
         status = await get()
-        assert not status["public"] and status["token"]
+        assert status["private"] and not status["public"] and status["token"]
         for path in [base_ws, base_ws + "/invalid"]:
             with pytest.raises(InvalidStatus):
                 async with connect(path, proxy=None):
@@ -266,11 +266,20 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         )
         assert await peers[1].next("REQ") == ["REQ", wire_b, *req[2:]]
         assert peers[1].connections == 2
-        await configure(action="rotate")
+        rotated = await configure(action="rotate")
         async with asyncio.timeout(5):
             with pytest.raises(ConnectionClosed):
                 while await b.recv():
                     pass
+        private_url = base_ws + "/" + rotated["token"]
+        async with connect(private_url, proxy=None) as private_client:
+            await configure(action="private-access", private=False)
+            with pytest.raises(ConnectionClosed):
+                await asyncio.wait_for(private_client.recv(), 5)
+        with pytest.raises(InvalidStatus):
+            async with connect(private_url, proxy=None):
+                pytest.fail("Private access remains enabled")
+        assert (await get())["clients"] == 1
         await configure(action="access", public=False)
         async with asyncio.timeout(5):
             with pytest.raises(ConnectionClosed):
