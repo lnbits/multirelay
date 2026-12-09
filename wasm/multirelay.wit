@@ -1,0 +1,55 @@
+package lnbits:extension;
+
+interface host {
+  record key { table: string, id: string }
+  record row { data-json: option<string> }
+  record write { table: string, data-json: string }
+  record done { ok: bool }
+  record page-request { table: string, filters-json: string, limit: u32 }
+  record page { rows-json: string, total: u64 }
+  record prefix { prefix: string }
+  record identifier { id: string }
+  record time { timestamp: u64 }
+  record open-request { url: string, name: option<string> }
+  record connection { connection-id: string }
+  record frame { connection-id: string, text: string }
+  record sent { sent: bool }
+  record closed { closed: bool }
+  storage-get: func(request: key) -> row;
+  storage-set: func(request: write) -> done;
+  storage-delete: func(request: key) -> done;
+  storage-get-paginated: func(request: page-request) -> page;
+  random-id: func(request: prefix) -> identifier;
+  now: func() -> time;
+  websocket-open: func(request: open-request) -> connection;
+  websocket-send: func(request: frame) -> sent;
+  websocket-close: func(request: connection) -> closed;
+  websocket-send-client: func(request: frame) -> sent;
+  websocket-close-client: func(request: connection) -> closed;
+}
+
+interface nostr {
+  record keys { private-key: string, public-key: string }
+  record public-key { public-key: string }
+  record event { event-json: string }
+  record valid { valid: bool }
+  record encrypt { private-key: string, public-key: string, plaintext: string }
+  record encrypted { ciphertext: string }
+  record sign { private-key: string, event-json: string }
+  generate-keypair: func() -> keys;
+  normalize-public-key: func(request: public-key) -> public-key;
+  nip04-encrypt: func(request: encrypt) -> encrypted;
+  sign-event: func(request: sign) -> event;
+  verify-event: func(request: event) -> valid;
+}
+
+world multirelay {
+  import host;
+  import nostr;
+  export dashboard: func(request: string) -> string;
+  export configure: func(request: string) -> string;
+  export test-message: func(request: string) -> string;
+  export client-event: func(request: string) -> string;
+  export relay-event: func(request: string) -> string;
+  export maintain: func(request: string) -> string;
+}

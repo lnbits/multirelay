@@ -1,0 +1,617 @@
+//! NIP-01 routing. The LNbits component persists this state between callbacks.
+use nostr::prelude::{ClientMessage, Event, Filter, RelayMessage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[cfg(target_arch = "wasm32")]
+mod component;
+
+const MAX_SUBSCRIPTIONS: usize = 32;
+const MAX_PENDING: usize = 128;
+const MAX_FRAME: usize = 64 * 1024;
+const PROBE: &str = "diagnostic";
+
+#[derive(Default, Serialize, Deserialize)]
+struct Access {
+    public: bool,
+    token: String,
+}
+
+impl Access {
+    fn accepts(&self, token: Option<&str>) -> bool {
+        match token {
+            None => self.public,
+            Some(s) => !s.is_empty() && s == self.token,
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Relay {
+    name: String,
+    socket: Option<String>,
+    sent: u64,
+    received: u64,
+    failures: u32,
+    retry_at: u64,
+    notice: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Client {
+    public: bool,
+    active_at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Subscription {
+    client: String,
+    original: String,
+    filters: Vec<Value>,
+    has_history: bool,
+    waiting: BTreeSet<String>,
+    deadline: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Publication {
+    clients: BTreeSet<String>,
+    waiting: BTreeSet<String>,
+    deadline: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Effect {
+    Open(String),
+    CloseRelay(String),
+    CloseClient(String),
+    Up(VecDeque<String>, String),
+    Down(String, Value),
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Router {
+    sequence: u64,
+    relays: BTreeMap<String, Relay>,
+    clients: BTreeMap<String, Client>,
+    subs: BTreeMap<String, Subscription>,
+    publications: BTreeMap<String, Publication>,
+    retired: VecDeque<String>,
+    outbox: VecDeque<Effect>,
+    probe: Option<Probe>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Probe {
+    id: String,
+    deadline: u64,
+    published: bool,
+    received: bool,
+    status: String,
+}
+
+/// Cryptography and exact per-subscription deduplication use host facilities.
+trait Events {
+    fn valid(&self, event: &Event) -> bool;
+    fn first_seen(&self, subscription: &str, id: &str) -> bool;
+}
+
+impl Router {
+    fn sockets(&self) -> BTreeSet<String> {
+        self.relays
+            .values()
+            .filter_map(|r| r.socket.clone())
+            .collect()
+    }
+
+    fn broadcast(&mut self, frame: &str, sockets: &BTreeSet<String>) {
+        if !sockets.is_empty() {
+            self.outbox
+                .push_back(Effect::Up(sockets.iter().cloned().collect(), frame.into()));
+        }
+    }
+
+    fn reply(&mut self, client: &str, frame: Value) {
+        if client == PROBE {
+            if let Some(probe) = self.probe.as_mut() {
+                match frame[0].as_str() {
+                    Some("OK") if frame[1] == probe.id => {
+                        probe.published = frame[2] == true;
+                        if !probe.published {
+                            probe.status = "Publish rejected".into();
+                        }
+                    }
+                    Some("EVENT") if frame[2]["id"] == probe.id => probe.received = true,
+                    _ => {}
+                }
+                if probe.published && probe.received {
+                    probe.status = "Round trip confirmed".into();
+                }
+            }
+        } else if self.clients.contains_key(client) {
+            self.outbox.push_back(Effect::Down(client.into(), frame));
+        }
+    }
+
+    fn client_message(&mut self, client: &str, text: &str, now: u64, events: &impl Events) {
+        if client != PROBE {
+            let Some(session) = self.clients.get_mut(client) else {
+                return;
+            };
+            session.active_at = now;
+        }
+        if text.len() > MAX_FRAME {
+            self.reply(client, json!(["NOTICE", "Frame exceeds 64 KiB"]));
+            return;
+        }
+        let Ok(message) = ClientMessage::from_json(text) else {
+            self.reply(client, json!(["NOTICE", "Invalid Nostr message"]));
+            return;
+        };
+        match message {
+            ClientMessage::Req {
+                subscription_id,
+                filters,
+            } => {
+                let name = subscription_id.to_string();
+                if name.is_empty() || name.len() > 64 || filters.len() > 16 || text.len() > 8192 {
+                    self.reply(
+                        client,
+                        json!(["CLOSED", name, "invalid: subscription exceeds limits"]),
+                    );
+                    return;
+                }
+                self.close_subscription(client, &name);
+                if self.subs.values().filter(|s| s.client == client).count() >= MAX_SUBSCRIPTIONS
+                    || self.subs.len() >= 128
+                {
+                    self.reply(
+                        client,
+                        json!(["CLOSED", name, "rate-limited: too many subscriptions"]),
+                    );
+                    return;
+                }
+                self.sequence += 1;
+                let wire = format!("m{:x}", self.sequence);
+                let sockets = self.sockets();
+                let sub = Subscription {
+                    client: client.into(),
+                    original: name,
+                    // Preserve relay-specific filter fields when forwarding and reconnecting.
+                    filters: serde_json::from_str::<Vec<Value>>(text)
+                        .expect("parsed REQ")
+                        .into_iter()
+                        .skip(2)
+                        .collect(),
+                    has_history: false,
+                    waiting: sockets.clone(),
+                    deadline: Some(now + 5),
+                };
+                self.broadcast(&request_frame(&wire, &sub.filters), &sockets);
+                self.subs.insert(wire, sub);
+                self.finish_requests(now);
+            }
+            ClientMessage::Close(id) => self.close_subscription(client, id.as_str()),
+            ClientMessage::Event(event) => {
+                let id = event.id.to_hex();
+                if !events.valid(&event) {
+                    self.reply(
+                        client,
+                        json!(["OK", id, false, "invalid: event verification failed"]),
+                    );
+                    return;
+                }
+                if let Some(p) = self.publications.get_mut(&id) {
+                    p.clients.insert(client.into());
+                    return;
+                }
+                let sockets = self.sockets();
+                if sockets.is_empty() || self.publications.len() >= MAX_PENDING {
+                    self.reply(client, json!(["OK", id, false, "error: no relay capacity"]));
+                    return;
+                }
+                self.publications.insert(
+                    id,
+                    Publication {
+                        clients: BTreeSet::from([client.into()]),
+                        waiting: sockets.clone(),
+                        deadline: now + 15,
+                    },
+                );
+                self.broadcast(text, &sockets);
+            }
+            _ => self.reply(
+                client,
+                json!([
+                    "NOTICE",
+                    "Supported client messages are REQ, EVENT and CLOSE"
+                ]),
+            ),
+        }
+    }
+
+    fn close_subscription(&mut self, client: &str, original: &str) {
+        if let Some(wire) = self
+            .subs
+            .iter()
+            .find(|(_, s)| s.client == client && s.original == original)
+            .map(|(wire, _)| wire.clone())
+        {
+            let sub = self.subs.remove(&wire).expect("active subscription");
+            self.broadcast(&json!(["CLOSE", wire]).to_string(), &self.sockets());
+            if sub.has_history {
+                self.retired.push_back(wire);
+            }
+        }
+    }
+
+    fn disconnect(&mut self, client: &str) {
+        self.clients.remove(client);
+        let names: Vec<_> = self
+            .subs
+            .values()
+            .filter(|s| s.client == client)
+            .map(|s| s.original.clone())
+            .collect();
+        for name in names {
+            self.close_subscription(client, &name);
+        }
+        self.publications.retain(|_, p| {
+            p.clients.remove(client);
+            !p.clients.is_empty()
+        });
+        self.outbox
+            .retain(|e| !matches!(e,Effect::Down(id,_) if id==client));
+    }
+
+    fn opened(&mut self, url: &str, socket: String, now: u64) {
+        let Some(relay) = self.relays.get_mut(url) else {
+            return;
+        };
+        relay.retry_at = now + 60;
+        relay.failures = 0;
+        if relay.socket.as_ref() == Some(&socket) {
+            return;
+        }
+        let old = relay.socket.replace(socket.clone());
+        for (wire, sub) in &mut self.subs {
+            if let Some(old) = &old {
+                sub.waiting.remove(old);
+            }
+            if sub.deadline.is_some() {
+                sub.waiting.insert(socket.clone());
+            }
+            self.outbox.push_back(Effect::Up(
+                VecDeque::from([socket.clone()]),
+                request_frame(wire, &sub.filters),
+            ));
+        }
+        if let Some(old) = old {
+            self.lost(&old, now);
+        }
+    }
+
+    fn lost(&mut self, socket: &str, now: u64) {
+        for sub in self.subs.values_mut() {
+            sub.waiting.remove(socket);
+        }
+        for p in self.publications.values_mut() {
+            p.waiting.remove(socket);
+        }
+        for effect in &mut self.outbox {
+            if let Effect::Up(ids, _) = effect {
+                ids.retain(|id| id != socket);
+            }
+        }
+        self.finish_requests(now);
+    }
+
+    fn relay_message(&mut self, socket: &str, text: &str, now: u64, events: &impl Events) {
+        let Some(relay) = self
+            .relays
+            .values_mut()
+            .find(|r| r.socket.as_deref() == Some(socket))
+        else {
+            return;
+        };
+        if text.len() > MAX_FRAME {
+            return;
+        }
+        let Ok(message) = RelayMessage::from_json(text) else {
+            return;
+        };
+        relay.received += 1;
+        match message {
+            RelayMessage::Event {
+                subscription_id,
+                event,
+            } => {
+                let wire = subscription_id.as_str();
+                let Some(sub) = self.subs.get_mut(wire) else {
+                    return;
+                };
+                if !sub.filters.iter().any(|raw| {
+                    serde_json::from_value::<Filter>(raw.clone())
+                        .is_ok_and(|f| f.match_event(&event, Default::default()))
+                }) || !events.valid(&event)
+                    || !events.first_seen(wire, &event.id.to_hex())
+                {
+                    return;
+                }
+                sub.has_history = true;
+                let (client, original) = (sub.client.clone(), sub.original.clone());
+                if let Some(session) = self.clients.get_mut(&client) {
+                    session.active_at = now;
+                }
+                self.reply(&client, json!(["EVENT", original, event]));
+            }
+            RelayMessage::EndOfStoredEvents(id) => {
+                if let Some(sub) = self.subs.get_mut(id.as_str()) {
+                    sub.waiting.remove(socket);
+                }
+            }
+            RelayMessage::Closed {
+                subscription_id,
+                message,
+            } => {
+                relay.notice = message.chars().take(256).collect();
+                if let Some(sub) = self.subs.get_mut(subscription_id.as_str()) {
+                    sub.waiting.remove(socket);
+                }
+            }
+            RelayMessage::Notice(message) => relay.notice = message.chars().take(256).collect(),
+            RelayMessage::Ok {
+                event_id, status, ..
+            } => {
+                let id = event_id.to_hex();
+                if let Some(p) = self.publications.get_mut(&id)
+                    && p.waiting.remove(socket)
+                    && status
+                {
+                    self.publish_result(&id, true, "");
+                }
+            }
+            _ => {}
+        }
+        self.finish_requests(now);
+    }
+
+    fn publish_result(&mut self, id: &str, accepted: bool, reason: &str) {
+        if let Some(p) = self.publications.remove(id) {
+            for client in p.clients {
+                self.reply(&client, json!(["OK", id, accepted, reason]));
+            }
+        }
+    }
+
+    fn finish_requests(&mut self, now: u64) {
+        let mut complete = Vec::new();
+        for sub in self.subs.values_mut() {
+            if sub
+                .deadline
+                .is_some_and(|t| t <= now || sub.waiting.is_empty())
+            {
+                sub.deadline = None;
+                sub.waiting.clear();
+                complete.push((sub.client.clone(), sub.original.clone()));
+            }
+        }
+        for (client, id) in complete {
+            self.reply(&client, json!(["EOSE", id]));
+        }
+        let failed: Vec<_> = self
+            .publications
+            .iter()
+            .filter(|(_, p)| p.deadline <= now || p.waiting.is_empty())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in failed {
+            self.publish_result(&id, false, "error: no upstream confirmed publication");
+        }
+    }
+}
+
+fn request_frame(wire: &str, filters: &[Value]) -> String {
+    let mut frame = vec![json!("REQ"), json!(wire)];
+    frame.extend_from_slice(filters);
+    Value::Array(frame).to_string()
+}
+
+fn relay_url(value: &str) -> Result<String, &'static str> {
+    let url = url::Url::parse(value).map_err(|_| "Invalid relay URL")?;
+    if value.len() > 512
+        || url.scheme() != "wss"
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Use a public wss:// relay URL without credentials or a fragment");
+    }
+    Ok(url.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Memory(RefCell<BTreeSet<(String, String)>>);
+    impl Events for Memory {
+        fn valid(&self, _: &Event) -> bool {
+            true
+        }
+        fn first_seen(&self, sub: &str, id: &str) -> bool {
+            self.0.borrow_mut().insert((sub.into(), id.into()))
+        }
+    }
+    fn router() -> Router {
+        let mut r = Router::default();
+        for socket in ["a", "b"] {
+            r.relays.insert(
+                socket.into(),
+                Relay {
+                    socket: Some(socket.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        for client in ["c", "d"] {
+            r.clients.insert(
+                client.into(),
+                Client {
+                    public: true,
+                    active_at: 0,
+                },
+            );
+        }
+        r
+    }
+    fn replies(r: &Router) -> Vec<(&str, &Value)> {
+        r.outbox
+            .iter()
+            .filter_map(|e| {
+                if let Effect::Down(id, v) = e {
+                    Some((id.as_str(), v))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    #[test]
+    fn private_access_fails_closed_even_before_initialization() {
+        let mut a = Access::default();
+        assert!(!a.accepts(None) && !a.accepts(Some("")));
+        a.token = "secret".into();
+        assert!(a.accepts(Some("secret")));
+        a.public = true;
+        assert!(a.accepts(None));
+        assert!(!a.accepts(Some("wrong")));
+    }
+    #[test]
+    fn validates_and_normalizes_relay_urls() {
+        assert_eq!(
+            relay_url("wss://RELAY.example").unwrap(),
+            "wss://relay.example/"
+        );
+        for url in [
+            "ws://test.example",
+            "wss://a:b@relay.example",
+            "wss://relay.example/#key",
+            "invalid",
+        ] {
+            assert!(relay_url(url).is_err());
+        }
+    }
+    #[test]
+    fn subscription_ids_are_isolated_and_all_filters_survive_replay() {
+        let mut r = router();
+        let db = Memory::default();
+        for c in ["c", "d"] {
+            r.client_message(c, r#"["REQ","same",{"kinds":[1]},{"kinds":[4]}]"#, 100, &db);
+        }
+        assert_eq!(r.subs.len(), 2);
+        r.outbox.clear();
+        r.opened("b", "new".into(), 101);
+        let sent: Vec<_> = r
+            .outbox
+            .iter()
+            .filter_map(|e| {
+                if let Effect::Up(id, f) = e {
+                    assert_eq!(id.front().unwrap(), "new");
+                    Some(input_json(f))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[0][1], sent[1][1]);
+        assert_eq!(sent[0][3], json!({"kinds":[4]}));
+        r.client_message("d", r#"["CLOSE","same"]"#, 101, &db);
+        assert_eq!(r.subs.len(), 1);
+        assert_eq!(r.subs.values().next().unwrap().client, "c");
+        r.disconnect("c");
+        assert!(r.clients.get("c").is_none() && r.subs.is_empty());
+    }
+    fn input_json(s: &str) -> Value {
+        serde_json::from_str(s).unwrap()
+    }
+    #[test]
+    fn eose_once_at_deadline_or_when_all_distinct_relays_finish() {
+        let db = Memory::default();
+        for timeout in [true, false] {
+            let mut r = router();
+            r.client_message("c", r#"["REQ","feed",{}]"#, 100, &db);
+            for _ in 0..2 {
+                r.relay_message("a", r#"["EOSE","m1"]"#, 101, &db);
+            }
+            r.finish_requests(104);
+            assert!(replies(&r).is_empty());
+            if timeout {
+                r.finish_requests(105);
+            }
+            r.relay_message("b", r#"["EOSE","m1"]"#, 106, &db);
+            assert_eq!(replies(&r), vec![("c", &json!(["EOSE", "feed"]))]);
+            assert_eq!(r.subs.len(), 1);
+        }
+    }
+    #[test]
+    fn acknowledgments_only_count_targeted_relays_and_answer_all_publishers_once() {
+        let mut r = router();
+        let db = Memory::default();
+        let id = "ab".repeat(32);
+        r.publications.insert(
+            id.clone(),
+            Publication {
+                clients: BTreeSet::from(["c".into(), "d".into()]),
+                waiting: r.sockets(),
+                deadline: 20,
+            },
+        );
+        let ack = |ok| json!(["OK", id, ok, ""]).to_string();
+        r.relay_message("unknown", &ack(true), 10, &db);
+        r.relay_message("a", &ack(false), 10, &db);
+        assert!(replies(&r).is_empty());
+        r.relay_message("b", &ack(true), 11, &db);
+        r.relay_message("b", &ack(true), 11, &db);
+        assert_eq!(replies(&r).len(), 2);
+        assert!(replies(&r).iter().all(|(_, v)| v[2] == true));
+    }
+    #[test]
+    fn rejection_and_disconnect_finish_pending_publication() {
+        let mut r = router();
+        let id = "ab".repeat(32);
+        r.publications.insert(
+            id.clone(),
+            Publication {
+                clients: BTreeSet::from(["c".into()]),
+                waiting: r.sockets(),
+                deadline: 20,
+            },
+        );
+        r.relay_message(
+            "b",
+            &json!(["OK", id, false, "blocked"]).to_string(),
+            10,
+            &Memory::default(),
+        );
+        r.lost("a", 11);
+        assert_eq!(replies(&r).len(), 1);
+        assert_eq!(replies(&r)[0].1[2], false);
+    }
+    #[test]
+    fn replacing_subscription_discards_old_eose_and_cleans_seen_scope() {
+        let mut r = router();
+        let db = Memory::default();
+        r.client_message("c", r#"["REQ","a",{}]"#, 100, &db);
+        r.subs.get_mut("m1").unwrap().has_history = true;
+        r.client_message("c", r#"["REQ","a",{}]"#, 100, &db);
+        r.relay_message("a", r#"["EOSE","m1"]"#, 101, &db);
+        assert_eq!(r.retired.front().unwrap(), "m1");
+        assert_eq!(r.subs["m2"].waiting.len(), 2);
+    }
+}

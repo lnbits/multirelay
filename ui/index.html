@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Multirelay</title>
+    <link rel="stylesheet" href="/ext-assets/multirelay/app.css" />
+    <script defer src="/ext-assets/multirelay/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Multirelay</h1>
+        <p id="summary" aria-live="polite">Connecting to LNbits…</p>
+      </header>
+      <section>
+        <h2>Client access</h2>
+        <label for="private-url">Private relay URL</label>
+        <div class="row">
+          <input id="private-url" type="password" readonly /><button
+            id="copy-private"
+          >
+            Copy</button
+          ><button id="rotate">Rotate token</button>
+        </div>
+        <label class="toggle"
+          ><input id="public" type="checkbox" /> Enable public access</label
+        >
+        <div id="public-link" hidden>
+          <label for="public-url">Public relay URL</label>
+          <div class="row">
+            <input id="public-url" readonly /><button id="copy-public">
+              Copy
+            </button>
+          </div>
+        </div>
+      </section>
+      <section>
+        <h2>Upstream relays</h2>
+        <label for="relay-url">Relay URL</label>
+        <div class="row">
+          <input
+            id="relay-url"
+            placeholder="wss://relay.example.com"
+            type="url"
+          /><button id="add">Add relay</button>
+        </div>
+        <div class="table">
+          <table>
+            <thead>
+              <tr>
+                <th>Relay</th>
+                <th>Status</th>
+                <th>Sent</th>
+                <th>Received</th>
+                <th>Last notice</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="relays"></tbody>
+          </table>
+        </div>
+      </section>
+      <section>
+        <h2>Test an encrypted message</h2>
+        <p>
+          Send a NIP-04 direct message through the relay pool and check whether
+          it comes back.
+        </p>
+        <label for="recipient">Recipient public key (optional)</label
+        ><input
+          id="recipient"
+          placeholder="Temporary recipient if empty"
+          autocomplete="off"
+        />
+        <label for="sender">Sender private key (optional)</label
+        ><input
+          id="sender"
+          type="password"
+          placeholder="Temporary sender if empty"
+          autocomplete="off"
+        />
+        <label for="message">Message</label
+        ><input
+          id="message"
+          maxlength="1024"
+          value="Multirelay round-trip test"
+        />
+        <div class="row">
+          <button id="test">Send test message</button
+          ><output id="probe"></output>
+        </div>
+      </section>
+      <p role="status" id="feedback"></p>
+    </main>
+  </body>
+</html>

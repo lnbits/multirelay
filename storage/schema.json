@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "tables": {
+    "records": {
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "string"
+        }
+      ]
+    },
+    "seen": {
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "subscription",
+          "type": "string"
+        }
+      ]
+    }
+  }
+}
