@@ -57,7 +57,7 @@ jobs:
         with:
           python-version: '3.12'
           working-directory: .ci/lnbits
-          cache-dependency-glob: '.ci/lnbits/uv.lock'
+          cache-dependency-glob: 'uv.lock'
       - run: uv sync --locked
         working-directory: .ci/lnbits
       - run: make test-integration PYTHON="$LNBITS_CORE_PATH/.venv/bin/python"
