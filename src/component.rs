@@ -104,26 +104,12 @@ fn socket(value: &str) -> host::Connection {
 impl Router {
     /// Host socket errors trap the invocation. Checkpoint each pending operation
     /// before I/O, so a failed peer cannot strand later operations on every retry.
-    fn flush(&mut self, now: u64) {
+    fn flush(&mut self) {
         for _ in 0..40 {
             let Some(effect) = self.outbox.pop_front() else {
                 break;
             };
             match effect {
-                Effect::Open(url) => {
-                    let Some(r) = self.relays.get_mut(&url) else {
-                        continue;
-                    };
-                    r.failures = r.failures.saturating_add(1);
-                    r.retry_at = now + (1u64 << r.failures.min(8));
-                    let name = r.name.clone();
-                    save("router", self);
-                    let conn = host::websocket_open(&host::OpenRequest {
-                        url: url.clone(),
-                        name: Some(name),
-                    });
-                    self.opened(&url, conn.connection_id, now);
-                }
                 Effect::Up(mut ids, text) => {
                     let Some(id) = ids.pop_front() else { continue };
                     if !ids.is_empty() {
@@ -147,11 +133,13 @@ impl Router {
                     if !self.clients.contains_key(&id) {
                         continue;
                     }
+                    self.delivering = Some(id.clone());
                     save("router", self);
                     host::websocket_send_client(&host::Frame {
                         connection_id: id,
                         text: value.to_string(),
                     });
+                    self.delivering = None;
                 }
                 Effect::CloseRelay(id) => {
                     save("router", self);
@@ -192,22 +180,45 @@ impl Router {
         }
     }
 
+    fn connect_relay(&mut self, url: &str, now: u64) {
+        let Some(relay) = self.relays.get_mut(url) else {
+            return;
+        };
+        relay.failures = relay.failures.saturating_add(1);
+        relay.retry_at = now + (1u64 << relay.failures.min(8));
+        let name = relay.name.clone();
+        let previous = relay.socket.take();
+        // A failed dial traps. Leave the persisted relay offline and eligible
+        // for a later retry; never dial on inbound client or relay callbacks.
+        save("router", self);
+        let conn = host::websocket_open(&host::OpenRequest {
+            url: url.into(),
+            name: Some(name),
+        });
+        self.relays.get_mut(url).expect("configured relay").socket = previous;
+        self.opened(url, conn.connection_id, now);
+    }
+
     fn retry_relays(&mut self, now: u64) {
-        for (url, relay) in &self.relays {
-            // Periodically re-open named sockets even when marked connected:
-            // a server restart invalidates every process-local connection ID.
-            if relay.retry_at <= now
-                && !self
-                    .outbox
-                    .iter()
-                    .any(|e| matches!(e,Effect::Open(u) if u==url))
-            {
-                self.outbox.push_back(Effect::Open(url.clone()));
-            }
+        let mut due: Vec<_> = self
+            .relays
+            .iter()
+            .filter(|(_, r)| r.retry_at <= now)
+            .map(|(url, r)| (r.retry_at, url.clone()))
+            .collect();
+        // Oldest first, so an unavailable relay cannot starve the others.
+        due.sort();
+        for (_, url) in due.into_iter().take(4) {
+            self.connect_relay(&url, now);
         }
     }
 
     fn advance(&mut self, now: u64) {
+        // A trapped send can leave a disconnected recipient's subscriptions
+        // behind. All exports are serialized for the same extension owner.
+        if let Some(dead) = self.delivering.take() {
+            self.disconnect(&dead);
+        }
         self.finish_requests(now);
         self.clean_seen();
         if self
@@ -267,7 +278,7 @@ impl Guest for Component {
                     state.remove_client(&id);
                 }
             }
-            Some(action @ ("add" | "remove")) => {
+            Some(action @ ("add" | "connect" | "remove")) => {
                 let url = match relay_url(data["url"].as_str().unwrap_or_default()) {
                     Ok(url) => url,
                     Err(e) => return error(e),
@@ -290,7 +301,11 @@ impl Guest for Component {
                             ..Default::default()
                         },
                     );
-                    state.outbox.push_back(Effect::Open(url));
+                } else if action == "connect" {
+                    if !state.relays.contains_key(&url) {
+                        return error("Unknown relay");
+                    }
+                    state.connect_relay(&url, now);
                 } else if let Some(relay) = state.relays.remove(&url)
                     && let Some(s) = relay.socket
                 {
@@ -301,7 +316,7 @@ impl Guest for Component {
             _ => return error("Unknown settings action"),
         }
         state.advance(now);
-        state.flush(now);
+        state.flush();
         status(&state, &access)
     }
 
@@ -340,7 +355,7 @@ impl Guest for Component {
             Some("closed") => state.disconnect(id),
             _ => return error("Unknown client callback"),
         }
-        state.flush(now);
+        state.flush();
         "{}".into()
     }
 
@@ -371,7 +386,7 @@ impl Guest for Component {
             }
             _ => return error("Unknown relay callback"),
         }
-        state.flush(now);
+        state.flush();
         "{}".into()
     }
 
@@ -389,8 +404,12 @@ impl Guest for Component {
         for id in expired {
             state.remove_client(&id);
         }
+        // A failed dial traps. Deliver due client replies before attempting it.
+        if !state.outbox.is_empty() {
+            state.flush();
+        }
         state.retry_relays(now);
-        state.flush(now);
+        state.flush();
         "{}".into()
     }
 
@@ -445,7 +464,7 @@ impl Guest for Component {
             &Host,
         );
         state.client_message(PROBE, &json!(["EVENT", event]).to_string(), now, &Host);
-        state.flush(now);
+        state.flush();
         json!({"probe":state.probe}).to_string()
     }
 }

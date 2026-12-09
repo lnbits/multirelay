@@ -2,8 +2,8 @@
 
 import asyncio
 import json
-import socket
 import re
+import socket
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from zipfile import ZipFile
@@ -58,6 +58,31 @@ def signed():
 
 async def frame(ws):
     return json.loads(await asyncio.wait_for(ws.recv(), 6))
+
+
+def test_release_manifest_matches_compiled_component():
+    from wasmtime import Engine
+    from wasmtime.component import Component
+
+    with ZipFile(ROOT / "dist/multirelay.zip") as archive:
+        manifest = json.loads(archive.read("multirelay/config.json"))
+        assert manifest["admin_only"] and manifest["extension_type"] == "wasm"
+        assert all(
+            r["auth"] == "admin" for r in manifest["api_routes"] + manifest["ui_routes"]
+        )
+        engine = Engine()
+        component = Component(
+            engine, archive.read("multirelay/" + manifest["wasm"]["module"])
+        )
+        exports = component.type.exports(engine)
+        for e in manifest["wasm"]["exports"]:
+            assert e["name"] in exports and e["sync"]
+        backend = {
+            name
+            for name in component.type.imports(engine)
+            if name.startswith("lnbits:")
+        }
+        assert backend == {"lnbits:extension/host", "lnbits:extension/nostr"}
 
 
 @pytest.mark.anyio
@@ -121,6 +146,8 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         # lifecycles, dispatches all callbacks, and validates every host import.
         @asynccontextmanager
         async def dial(url, **_):
+            if url not in local:
+                raise OSError("Test relay unavailable")
             async with connect(local[url], proxy=None) as conn:
                 yield conn
 
@@ -130,7 +157,7 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         api_server = uvicorn.Server(
-            uvicorn.Config(app, lifespan="off", log_level="error", ws="websockets")
+            uvicorn.Config(app, lifespan="off", log_level="error", ws="websockets-sansio")
         )
         serving = asyncio.create_task(api_server.serve(sockets=[listener]))
 
@@ -175,6 +202,7 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
                     pytest.fail("Unauthorized client admitted")
         for url in urls:
             await configure(action="add", url=url)
+            await configure(action="connect", url=url)
         await configure(action="access", public=True)
         a = await stack.enter_async_context(connect(base_ws, proxy=None))
         b = await stack.enter_async_context(
@@ -199,6 +227,25 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         assert await frame(a) == ["EOSE", "feed"]
         await peers[1].send("EVENT", wire_b, event)
         assert await frame(b) == ["EVENT", "feed", event]
+        # Both upstreams remain silent on b's subscription. On this host the
+        # first invocation after its deadline sends exactly one EOSE. Late
+        # events must still be delivered on the same subscription.
+        offline = "wss://unavailable.example/"
+        await configure(action="add", url=offline)
+        await asyncio.sleep(5.05)
+        with pytest.raises(ValueError, match="Cannot open WebSocket"):
+            await invoke_wasm_extension_export(
+                ext.id, "maintain", {}, owner_id="extension:multirelay", context="schedule"
+            )
+        assert await frame(b) == ["EOSE", "feed"]
+        relays = {r["url"]: r for r in (await get())["relays"]}
+        assert relays[offline]["failures"] == 1 and not relays[offline]["connected"]
+        assert all(relays[url]["connected"] for url in urls)
+        await configure(action="remove", url=offline)
+        late = signed()
+        await peers[0].send("EOSE", wire_b)
+        await peers[0].send("EVENT", wire_b, late)
+        assert await frame(b) == ["EVENT", "feed", late]
         await a.send(json.dumps(["EVENT", event]))
         for p in peers:
             assert await p.next("EVENT") == ["EVENT", event]
@@ -220,12 +267,14 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         assert await peers[1].next("REQ") == ["REQ", wire_b, *req[2:]]
         assert peers[1].connections == 2
         await configure(action="rotate")
-        with pytest.raises(ConnectionClosed):
-            while await b.recv():
-                pass
+        async with asyncio.timeout(5):
+            with pytest.raises(ConnectionClosed):
+                while await b.recv():
+                    pass
         await configure(action="access", public=False)
-        with pytest.raises(ConnectionClosed):
-            await a.recv()
+        async with asyncio.timeout(5):
+            with pytest.raises(ConnectionClosed):
+                await a.recv()
         response = await api.post(
             BASE + "/test", json={"message": "integration round trip"}
         )
@@ -247,3 +296,15 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         async with asyncio.timeout(5):
             while (await get())["probe"]["status"] != "Round trip confirmed":
                 await asyncio.sleep(0.05)
+
+        # A failed dial must keep the relay configuration and the healthy
+        # upstreams usable. Failure traps are confined to the admin action.
+        await configure(action="add", url=offline)
+        failed = await api.post(
+            BASE + "/settings", json={"action": "connect", "url": offline}
+        )
+        assert failed.is_error
+        relays = {r["url"]: r for r in (await get())["relays"]}
+        assert relays[offline]["failures"] == 1 and not relays[offline]["connected"]
+        assert all(relays[url]["connected"] for url in urls)
+        await configure(action="remove", url=offline)

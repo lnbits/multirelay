@@ -95,6 +95,7 @@ async function refresh() {
       relay.connected ? 'Connected' : 'Offline',
       relay.sent,
       relay.received,
+      relay.failures,
       relay.notice || '—'
     ])
       cell(row, text)
@@ -105,12 +106,28 @@ async function refresh() {
     cell(row, '').append(remove)
   }
   if (!state.relays.length)
-    cell(rows.insertRow(), 'No upstream relays configured.').colSpan = 6
+    cell(rows.insertRow(), 'No upstream relays configured.').colSpan = 7
+}
+field('reveal').onclick = () => {
+  const box = field('private-url')
+  const visible = box.type === 'password'
+  box.type = visible ? 'text' : 'password'
+  field('reveal').textContent = visible
+    ? 'Hide private URL'
+    : 'Show private URL'
+  field('reveal').setAttribute('aria-pressed', String(visible))
 }
 field('add').onclick = () =>
   action(async () => {
-    await setAccess({action: 'add', url: field('relay-url').value.trim()})
+    const url = field('relay-url').value.trim()
+    await setAccess({action: 'add', url})
     field('relay-url').value = ''
+    try {
+      await setAccess({action: 'connect', url})
+    } catch {
+      await refresh()
+      throw new Error('Relay saved. The connection failed and will be retried.')
+    }
   })
 field('public').onchange = () =>
   action(() => setAccess({action: 'access', public: field('public').checked}))

@@ -16,6 +16,9 @@
       <section>
         <h2>Client access</h2>
         <label for="private-url">Private relay URL</label>
+        <button id="reveal" type="button" aria-pressed="false">
+          Show private URL
+        </button>
         <div class="row">
           <input id="private-url" type="password" readonly /><button
             id="copy-private"
@@ -53,6 +56,7 @@
                 <th>Status</th>
                 <th>Sent</th>
                 <th>Received</th>
+                <th>Failed attempts</th>
                 <th>Last notice</th>
                 <th></th>
               </tr>

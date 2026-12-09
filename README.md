@@ -14,7 +14,7 @@ Open Multirelay, add your upstream relay URLs and copy the private relay URL int
 - Signed events from upstreams are checked against the subscription and delivered once per event ID per subscription. The extension stores seen IDs for active subscriptions and removes them in batches after closure.
 - Clients receive a single `EOSE` when every queried upstream has finished or disconnected. Five seconds is the fallback deadline. On the current host the extension observes it on the next socket callback or maintenance tick. With silent peers, the minute schedule can delay delivery. Live events continue after `EOSE`.
 - A publication goes to all connected relays. The first affirmative upstream `OK` acknowledges it to the publisher. A rejection from one relay leaves the remaining relays a chance to accept. When every relay rejects or the confirmation window expires, the publisher receives a negative `OK`.
-- The maintenance schedule restores configured named sockets after restart and retries failed relays. Socket and invocation limits come from LNbits. Idle client routing records expire after 24 hours.
+- Adding a relay saves its URL immediately. The dashboard then attempts to connect. The maintenance schedule retries offline relays and restores connections after a restart. Socket and invocation limits come from LNbits. Idle client routing records expire after 24 hours.
 - Supported client commands are `REQ`, `EVENT`, and `CLOSE`. Upstream relays that require a signer for NIP-42 authentication need separate support.
 
 ## Build and verify

@@ -63,7 +63,6 @@ struct Publication {
 
 #[derive(Serialize, Deserialize)]
 enum Effect {
-    Open(String),
     CloseRelay(String),
     CloseClient(String),
     Up(VecDeque<String>, String),
@@ -79,6 +78,7 @@ struct Router {
     publications: BTreeMap<String, Publication>,
     retired: VecDeque<String>,
     outbox: VecDeque<Effect>,
+    delivering: Option<String>,
     probe: Option<Probe>,
 }
 
