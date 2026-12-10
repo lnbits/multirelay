@@ -37,9 +37,10 @@ class RelayHost:
         return result
 
 
-def signed():
+def signed(*, tags=()):
     return json.loads(
         sdk.EventBuilder(sdk.Kind(1), "hello")
+        .tags([sdk.Tag.parse(tag) for tag in tags])
         .sign_with_keys(sdk.Keys.generate())
         .as_json()
     )
@@ -50,7 +51,7 @@ async def frame(ws):
 
 
 @asynccontextmanager
-async def packaged_host(tmp_path, monkeypatch, targets):
+async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0):
     # Core opens its primary database at import time.
     monkeypatch.setenv("LNBITS_DATA_FOLDER", str(tmp_path))
     monkeypatch.setenv("LNBITS_DATABASE_URL", "")
@@ -82,27 +83,30 @@ async def packaged_host(tmp_path, monkeypatch, targets):
     monkeypatch.setattr(settings, "lnbits_extensions_deactivate_all", False)
     extensions = tmp_path / "extensions"
     monkeypatch.setattr(settings, "lnbits_wasm_extensions_path", str(extensions))
-    with ZipFile(ROOT / "dist/multirelay.zip") as archive:
-        assert all(
-            p.startswith("multirelay/") and not p.endswith(".py")
-            for p in archive.namelist()
-        )
-        archive.extractall(extensions)
     await migrate_databases()
-    ext = load_wasm_extension("multirelay")
-    installed = InstallableExtension(
-        id=ext.id,
-        name=ext.name,
-        version=ext.version,
-        active=True,
-        permissions=ext.config.permissions,
-    )
-    validate_wasm_extension_permissions(installed, installed.permissions, ext.config)
-    await create_installed_extension(installed)
-    await migrate_wasm_extension_database(installed)
+    if install:
+        with ZipFile(ROOT / "dist/multirelay.zip") as archive:
+            assert all(
+                p.startswith("multirelay/") and not p.endswith(".py")
+                for p in archive.namelist()
+            )
+            archive.extractall(extensions)
+        ext = load_wasm_extension("multirelay")
+        installed = InstallableExtension(
+            id=ext.id,
+            name=ext.name,
+            version=ext.version,
+            active=True,
+            permissions=ext.config.permissions,
+        )
+        validate_wasm_extension_permissions(
+            installed, installed.permissions, ext.config
+        )
+        await create_installed_extension(installed)
+        await migrate_wasm_extension_database(installed)
     app = FastAPI()
     app.include_router(websocket_router)
-    await register_wasm_extension(app, ext.id)
+    ext = await register_wasm_extension(app, "multirelay")
 
     async with AsyncExitStack() as stack:
         stack.push_async_callback(database.engine.dispose)
@@ -120,7 +124,8 @@ async def packaged_host(tmp_path, monkeypatch, targets):
         monkeypatch.setattr(outbound, "safe_websocket", dial)
         stack.push_async_callback(outbound.outbound_websockets.stop, ext.id)
         listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", port))
         port = listener.getsockname()[1]
         api_server = uvicorn.Server(
             uvicorn.Config(

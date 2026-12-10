@@ -12,5 +12,9 @@ x-relay: &relay
     retries: 20
 
 services:
-  relay-a: *relay
-  relay-b: *relay
+  relay-a:
+    <<: *relay
+    command: ['--set=events.maxNumTags=1', 'relay']
+  relay-b:
+    <<: *relay
+    command: ['--set=events.maxNumTags=2', 'relay']
