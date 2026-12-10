@@ -39,7 +39,13 @@ def run_host(folder, targets, install, port, pipe):
                                 if c.socket is not None
                             } != set(targets):
                                 await asyncio.sleep(0.1)
-                    pipe.send((str(host.api.base_url), host.websocket_url))
+                    pipe.send(
+                        (
+                            str(host.api.base_url),
+                            host.websocket_url,
+                            host.api.headers["Authorization"],
+                        )
+                    )
                     await asyncio.to_thread(pipe.recv)
                 finally:
                     await scheduler.stop()
@@ -62,8 +68,10 @@ async def host_process(folder, targets, *, install, port=0):
         assert await asyncio.to_thread(
             parent.poll, 155
         ), "LNbits host startup timed out"
-        origin, websocket_url = parent.recv()
-        async with httpx.AsyncClient(base_url=origin) as api:
+        origin, websocket_url, authorization = parent.recv()
+        async with httpx.AsyncClient(
+            base_url=origin, headers={"Authorization": authorization}
+        ) as api:
             yield RelayHost(api, websocket_url)
     finally:
         if process.is_alive():

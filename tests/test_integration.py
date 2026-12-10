@@ -4,15 +4,25 @@ import asyncio
 import json
 import re
 from contextlib import AsyncExitStack
+from pathlib import Path
 from zipfile import ZipFile
 
+import httpx
 import nostr_sdk as sdk
 import pytest
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from relay_host import BASE, RELAY_URLS, ROOT, frame, packaged_host, signed
+from relay_host import (
+    BASE,
+    RELAY_URLS,
+    ROOT,
+    frame,
+    packaged_host,
+    sign_in_new_account,
+    signed,
+)
 
 
 class Relay:
@@ -59,6 +69,77 @@ def test_release_manifest_matches_compiled_component():
             if name.startswith("lnbits:")
         }
         assert backend == {"lnbits:extension/host", "lnbits:extension/nostr"}
+
+
+@pytest.mark.anyio
+async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkeypatch):
+    peer = Relay()
+    url = RELAY_URLS[0]
+    async with AsyncExitStack() as stack:
+        server = await stack.enter_async_context(serve(peer.accept, "127.0.0.1", 0))
+        target = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        admin = await stack.enter_async_context(
+            packaged_host(tmp_path, monkeypatch, {url: target})
+        )
+        from lnbits.settings import settings
+
+        # LNbits loads the dashboard template relative to its working directory.
+        monkeypatch.chdir(Path(settings.lnbits_path).parent)
+        user = await stack.enter_async_context(
+            httpx.AsyncClient(base_url=admin.api.base_url)
+        )
+        user_id = await sign_in_new_account(user)
+        page = "/ext/multirelay"
+        grants = "/api/v1/extension/multirelay/allowed-users"
+        assert (await user.get(BASE + "/status")).status_code == 403
+        assert (await user.get(page)).status_code == 403
+
+        (await admin.api.put(grants, json={"user": user_id})).raise_for_status()
+        assert (await user.get(grants)).status_code == 403
+        (await user.get(page)).raise_for_status()
+        frame_config = await user.post(BASE + "/_ui/frame", json={"path": page})
+        frame_config.raise_for_status()
+        (await user.get(frame_config.json()["frameUrl"])).raise_for_status()
+
+        previous = await admin.get()
+        for action in ("add", "connect"):
+            result = await user.post(
+                BASE + "/settings", json={"action": action, "url": url}
+            )
+            result.raise_for_status()
+        rotated = await user.post(BASE + "/settings", json={"action": "rotate"})
+        rotated.raise_for_status()
+        shared = await admin.get()
+        assert [r["url"] for r in shared["relays"] if r["connected"]] == [url]
+        assert shared["token"] == rotated.json()["token"] != previous["token"]
+        (
+            await user.post(BASE + "/test", json={"message": "granted user"})
+        ).raise_for_status()
+        _, sub, _ = await peer.next("REQ")
+        _, event = await peer.next("EVENT")
+        await peer.send("EVENT", sub, event)
+        await peer.send("OK", event["id"], True, "")
+        async with asyncio.timeout(5):
+            while (await admin.get())["probe"]["status"] != "Round trip confirmed":
+                await asyncio.sleep(0.05)
+
+        pending = await user.post(BASE + "/_ui/frame", json={"path": page})
+        pending.raise_for_status()
+        allowed = await admin.api.get(grants)
+        allowed.raise_for_status()
+        (grant,) = allowed.json()
+        (await admin.api.delete(grants + "/" + grant["reference"])).raise_for_status()
+        assert (await user.get(page)).status_code == 403
+        assert (await user.get(pending.json()["frameUrl"])).status_code == 403
+        assert (
+            await user.post(BASE + "/_ui/frame", json={"path": page})
+        ).status_code == 403
+        assert (await user.get(BASE + "/status")).status_code == 403
+        assert (
+            await user.post(BASE + "/settings", json={"action": "rotate"})
+        ).status_code == 403
+        assert (await user.post(BASE + "/test", json={})).status_code == 403
+        assert (await admin.get())["token"] == shared["token"]
 
 
 @pytest.mark.anyio

@@ -6,6 +6,7 @@ import socket
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 from zipfile import ZipFile
 
 import httpx
@@ -50,16 +51,37 @@ async def frame(ws):
     return json.loads(await asyncio.wait_for(ws.recv(), 6))
 
 
+async def sign_in_new_account(api):
+    from lnbits.core.crud.users import create_account
+    from lnbits.core.models.users import Account
+
+    account = Account(id=uuid4().hex, username=f"relay_{uuid4().hex[:12]}")
+    password = uuid4().hex
+    account.hash_password(password)
+    await create_account(account)
+    response = await api.post(
+        "/api/v1/auth", json={"username": account.username, "password": password}
+    )
+    response.raise_for_status()
+    api.headers["Authorization"] = "Bearer " + response.json()["access_token"]
+    return account.id
+
+
 @asynccontextmanager
 async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0):
     # Core opens its primary database at import time.
     monkeypatch.setenv("LNBITS_DATA_FOLDER", str(tmp_path))
     monkeypatch.setenv("LNBITS_DATABASE_URL", "")
     monkeypatch.setenv("LNBITS_BACKEND_WALLET_CLASS", "FakeWallet")
-    from lnbits.core.crud.extensions import create_installed_extension
+    from lnbits.core.crud.extensions import (
+        create_installed_extension,
+        create_user_extension,
+    )
     from lnbits.core.db import db
     from lnbits.core.helpers import migrate_databases
-    from lnbits.core.models.extensions import InstallableExtension
+    from lnbits.core.models.extensions import InstallableExtension, UserExtension
+    from lnbits.core.views.auth_api import auth_router
+    from lnbits.core.views.extension_api import extension_router
     from lnbits.core.views.websocket_api import websocket_router
     from lnbits.core.wasm_ext.api import outbound_websockets as outbound
     from lnbits.core.wasm_ext.api.permissions import validate_wasm_extension_permissions
@@ -70,8 +92,7 @@ async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0)
     from lnbits.core.wasm_ext.storage.crud import migrate_wasm_extension_database
     from lnbits.core.wasm_ext.wasm.loader import load_wasm_extension
     from lnbits.db import Database
-    from lnbits.decorators import check_admin
-    from lnbits.settings import settings
+    from lnbits.settings import AuthMethods, settings
 
     # Core CRUD modules share a Database object created on first import. Give
     # every host fresh SQLite storage, including later tests in the same process.
@@ -80,6 +101,10 @@ async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0)
     monkeypatch.setattr(db, "engine", database.engine)
     monkeypatch.setattr(db, "lock", database.lock)
     monkeypatch.setattr(settings, "lnbits_admin_extensions", ["multirelay"])
+    monkeypatch.setattr(
+        settings, "auth_allowed_methods", [AuthMethods.username_and_password.value]
+    )
+    monkeypatch.setattr(settings, "lnbits_allowed_users", [])
     monkeypatch.setattr(settings, "lnbits_extensions_deactivate_all", False)
     extensions = tmp_path / "extensions"
     monkeypatch.setattr(settings, "lnbits_wasm_extensions_path", str(extensions))
@@ -105,6 +130,8 @@ async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0)
         await create_installed_extension(installed)
         await migrate_wasm_extension_database(installed)
     app = FastAPI()
+    app.include_router(auth_router)
+    app.include_router(extension_router)
     app.include_router(websocket_router)
     ext = await register_wasm_extension(app, "multirelay")
 
@@ -148,6 +175,10 @@ async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0)
         )
         base_ws = f"ws://127.0.0.1:{port}/api/v1/ws/ext/multirelay"
         assert (await api.get(BASE + "/status")).status_code in (401, 403)
-        app.dependency_overrides[check_admin] = lambda: True
+        admin_id = await sign_in_new_account(api)
+        monkeypatch.setattr(settings, "lnbits_admin_users", [admin_id])
+        await create_user_extension(
+            UserExtension(user=admin_id, extension=ext.id, active=True)
+        )
 
         yield RelayHost(api, base_ws)
