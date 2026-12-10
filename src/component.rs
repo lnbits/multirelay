@@ -86,7 +86,7 @@ fn status(state: &Router, access: &Access) -> String {
             })
         })
         .collect();
-    json!({"public":access.public,"private":!access.private_disabled,"token":access.token,"relays":relays,"clients":state.clients.len(),"subscriptions":state.subs.len(),"probe":state.probe}).to_string()
+    json!({"public":access.public,"private":!access.private_disabled,"token":access.token,"relays":relays,"clients":state.clients.len(),"subscriptions":state.subs.len(),"probe":state.probe,"info":load::<RelayInfo>("nip11")}).to_string()
 }
 
 fn error(message: &str) -> String {
@@ -247,6 +247,14 @@ impl Guest for Component {
         let mut state: Router = load("router");
         let mut access = access();
         match data["action"].as_str() {
+            Some("save-info") => {
+                let info = match RelayInfo::parse(&data["info"]) {
+                    Ok(info) => info,
+                    Err(message) => return error(message),
+                };
+                save("nip11", &info);
+                return status(&state, &access);
+            }
             Some(action @ ("access" | "private-access")) => {
                 let public = action == "access";
                 let key = if public { "public" } else { "private" };
@@ -328,6 +336,13 @@ impl Guest for Component {
 
     fn client_event(request: String) -> String {
         let data = input(&request);
+        if data["type"] == "info" {
+            let access: Access = load("access");
+            if access.accepts(data["token"].as_str()) {
+                return json!({"document": load::<RelayInfo>("nip11")}).to_string();
+            }
+            return "{}".into();
+        }
         let Some(id) = data["connectionId"].as_str() else {
             return error("Missing connection ID");
         };
@@ -431,12 +446,16 @@ impl Guest for Component {
         if message.is_empty() || message.len() > 1024 {
             return error("Enter up to 1024 bytes of text");
         }
-        let keys = crypto::generate_keypair();
-        let private = data["senderKey"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&keys.private_key)
-            .to_owned();
+        let keys = match data["senderKey"].as_str().filter(|s| !s.is_empty()) {
+            Some(key) => crypto::Keys {
+                private_key: key.into(),
+                public_key: crypto::get_public_key(&crypto::Secret {
+                    private_key: key.into(),
+                })
+                .public_key,
+            },
+            None => crypto::generate_keypair(),
+        };
         let recipient = match data["recipient"].as_str().filter(|s| !s.is_empty()) {
             Some(key) => {
                 crypto::normalize_public_key(&crypto::PublicKey {
@@ -444,17 +463,22 @@ impl Guest for Component {
                 })
                 .public_key
             }
-            None => keys.public_key,
+            None => keys.public_key.clone(),
         };
-        let encrypted = crypto::nip04_encrypt(&crypto::Encrypt {
-            private_key: private.clone(),
-            public_key: recipient.clone(),
-            plaintext: message.into(),
-        });
         let now = host::now().timestamp;
-        let signed=crypto::sign_event(&crypto::Sign{private_key:private,event_json:json!({"kind":4,"created_at":now,"tags":[["p",recipient]],"content":encrypted.ciphertext}).to_string()});
-        let event = input(&signed.event_json);
-        let id = event["id"].as_str().expect("signed event id");
+        let rumor = json!({"kind":14,"created_at":now,"tags":[["p",recipient]],"content":message});
+        let wrap = |dest: &str| {
+            input(
+                &crypto::gift_wrap(&crypto::Gift {
+                    private_key: keys.private_key.clone(),
+                    event_json: rumor.to_string(),
+                    recipient: dest.into(),
+                })
+                .event_json,
+            )
+        };
+        let event = wrap(&recipient);
+        let id = event["id"].as_str().expect("gift wrap event id");
         state.disconnect(PROBE);
         state.probe = Some(Probe {
             id: id.into(),
@@ -470,6 +494,10 @@ impl Guest for Component {
             &Host,
         );
         state.client_message(PROBE, &json!(["EVENT", event]).to_string(), now, &Host);
+        if recipient != keys.public_key {
+            let copy = wrap(&keys.public_key);
+            state.client_message(PROBE, &json!(["EVENT", copy]).to_string(), now, &Host);
+        }
         state.flush();
         json!({"probe":state.probe}).to_string()
     }

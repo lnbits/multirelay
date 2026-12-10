@@ -102,6 +102,36 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
         (await user.get(frame_config.json()["frameUrl"])).raise_for_status()
 
         previous = await admin.get()
+        info_url = "/api/v1/ws/ext/multirelay"
+        accept = {"Accept": "application/nostr+json"}
+        assert (await user.get(info_url, headers=accept)).status_code == 404
+        document = {
+            "name": "Grant test",
+            "contact": "mailto:relay@example.org",
+            "supported_nips": [1, 11],
+        }
+        saved = await user.post(
+            BASE + "/settings", json={"action": "save-info", "info": document}
+        )
+        assert saved.json()["info"] == document
+        invalid = await user.post(
+            BASE + "/settings",
+            json={"action": "save-info", "info": {"supported_nips": [-1]}},
+        )
+        assert invalid.json()["ok"] is False
+        async with httpx.AsyncClient(
+            base_url=admin.api.base_url, headers=accept
+        ) as reader:
+            private_url = info_url + "/" + previous["token"]
+            info = await reader.get(private_url)
+            assert info.status_code == 200 and info.json() == document
+            assert info.headers["content-type"] == "application/nostr+json"
+            assert info.headers["access-control-allow-origin"] == "*"
+            assert (await reader.get(info_url + "/invalid")).status_code == 404
+            await admin.configure(action="access", public=True)
+            assert (await reader.get(info_url)).json() == document
+            await admin.configure(action="access", public=False)
+            assert (await reader.get(info_url)).status_code == 404
         for action in ("add", "connect"):
             result = await user.post(
                 BASE + "/settings", json={"action": action, "url": url}
@@ -112,6 +142,7 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
         shared = await admin.get()
         assert [r["url"] for r in shared["relays"] if r["connected"]] == [url]
         assert shared["token"] == rotated.json()["token"] != previous["token"]
+        assert (await user.get(private_url, headers=accept)).status_code == 404
         (
             await user.post(BASE + "/test", json={"message": "granted user"})
         ).raise_for_status()
@@ -263,8 +294,14 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         async with asyncio.timeout(5):
             with pytest.raises(ConnectionClosed):
                 await a.recv()
+        sender, recipient = sdk.Keys.generate(), sdk.Keys.generate()
         response = await api.post(
-            BASE + "/test", json={"message": "integration round trip"}
+            BASE + "/test",
+            json={
+                "message": "integration round trip",
+                "senderKey": sender.secret_key().to_bech32(),
+                "recipient": recipient.public_key().to_bech32(),
+            },
         )
         response.raise_for_status()
         for p in peers:
@@ -273,14 +310,35 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
             if first[0] == "CLOSE":
                 first = await p.next("REQ")
             assert first[0] == "REQ"
-            _, probe_event = await p.next("EVENT")
+            rumors = []
+            wrapper_keys = set()
+            for keys in (recipient, sender):
+                _, gift = await p.next("EVENT")
+                assert (
+                    gift["kind"] == 1059
+                    and "integration round trip" not in gift["content"]
+                )
+                assert gift["tags"][0][:2] == ["p", keys.public_key().to_hex()]
+                wrapper_keys.add(gift["pubkey"])
+                event = sdk.Event.from_json(json.dumps(gift))
+                assert event.verify()
+                unwrapped = await sdk.UnwrappedGift.from_gift_wrap(
+                    sdk.NostrSigner.keys(keys), event
+                )
+                assert unwrapped.sender().to_hex() == sender.public_key().to_hex()
+                rumor = json.loads(unwrapped.rumor().as_json())
+                assert "sig" not in rumor and rumor["kind"] == 14
+                assert rumor["tags"] == [["p", recipient.public_key().to_hex()]]
+                assert rumor["content"] == "integration round trip"
+                rumors.append(rumor)
+                if keys is recipient:
+                    await p.send("EVENT", first[1], gift)
+                await p.send("OK", gift["id"], True, "")
+            assert rumors[0] == rumors[1]
             assert (
-                probe_event["kind"] == 4
-                and "integration round trip" not in probe_event["content"]
+                len(wrapper_keys) == 2
+                and sender.public_key().to_hex() not in wrapper_keys
             )
-            assert sdk.Event.from_json(json.dumps(probe_event)).verify()
-            await p.send("EVENT", first[1], probe_event)
-            await p.send("OK", probe_event["id"], True, "")
         async with asyncio.timeout(5):
             while (await get())["probe"]["status"] != "Round trip confirmed":
                 await asyncio.sleep(0.05)

@@ -52,6 +52,7 @@ function api(path, method = 'GET', body = null) {
   return bridge({action: 'api', path: base + path, method, body})
 }
 let busy = false
+let relayInfo
 async function action(work) {
   if (busy) return
   busy = true
@@ -75,6 +76,8 @@ function cell(row, text) {
 }
 async function refresh() {
   const state = await api('/status')
+  relayInfo = state.info
+  field('open-info').disabled = !relayInfo
   field('summary').textContent =
     state.clients +
     ' connected clients · ' +
@@ -154,7 +157,62 @@ field('test').onclick = () =>
       message: field('message').value
     })
   })
+const infoForm = field('info-form')
+const infoDialog = field('info-dialog')
+const infoInputs = Array.from(infoForm.elements).filter(input => input.name)
+field('open-info').onclick = () => {
+  if (!relayInfo) return
+  const extra = {...relayInfo}
+  for (const input of infoInputs) {
+    const value = relayInfo[input.name]
+    input.value = Array.isArray(value) ? value.join(', ') : (value ?? '')
+    delete extra[input.name]
+  }
+  field('info-extra').value = Object.keys(extra).length
+    ? JSON.stringify(extra, null, 2)
+    : ''
+  field('info-error').textContent = ''
+  infoDialog.showModal()
+}
+field('cancel-info').onclick = () => infoDialog.close()
+infoForm.onkeydown = event => {
+  if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+    event.preventDefault()
+    field('save-info').click()
+  }
+}
+field('save-info').onclick = async () => {
+  const save = field('save-info')
+  if (save.disabled || !infoForm.reportValidity()) return
+  save.disabled = true
+  try {
+    const raw = field('info-extra').value.trim()
+    const info = raw ? JSON.parse(raw) : {}
+    if (!info || typeof info !== 'object' || Array.isArray(info))
+      throw new Error('Additional fields must be a JSON object.')
+    for (const input of infoInputs) {
+      if (Object.hasOwn(info, input.name))
+        throw new Error('Use the separate field for ' + input.name + '.')
+      const value = input.value.trim()
+      if (!value) continue
+      if (input.name === 'supported_nips') {
+        const nips = value.split(',').map(n => n.trim())
+        if (nips.some(n => !/^\d+$/.test(n) || Number(n) > 65535))
+          throw new Error('Enter comma-separated NIP numbers.')
+        info.supported_nips = [...new Set(nips.map(Number))]
+      } else info[input.name] = value
+    }
+    const saved = await setAccess({action: 'save-info', info})
+    relayInfo = saved.info
+    infoDialog.close()
+    field('feedback').textContent = 'Relay information saved.'
+  } catch (e) {
+    field('info-error').textContent = e.message
+  } finally {
+    save.disabled = false
+  }
+}
 action(async () => {})
 setInterval(() => {
-  if (!document.hidden && !busy) action(async () => {})
+  if (!document.hidden && !busy && !infoDialog.open) action(async () => {})
 }, 10000)

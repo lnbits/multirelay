@@ -4,11 +4,13 @@ Multirelay is an admin-managed Nostr relay multiplexer for LNbits. Clients conne
 
 ## Use
 
-Install the runtime ZIP on LNbits with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/baa13b5a6a394ca2fa06fbee2e1ff6d540b5c8af).
+Install the runtime ZIP on LNbits with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/1bf524eb764a68f9cd533e3e16e35f66a8f70bd0).
 
 To let another user manage Multirelay, grant access under **Extensions → Installed → Manage → Allowed users**. They can change the shared relay list, rotate the private token and run diagnostics. Removing their grant blocks further dashboard and management API access.
 
-Open Multirelay, add your upstream relay URLs and copy the private relay URL into your Nostr client. Rotating the token disconnects private clients. Enabling public access also opens `/api/v1/ws/ext/multirelay` without a token. You can disable either endpoint independently to disconnect its clients. The upstream table shows connection status, traffic counters and the latest relay notice. The encrypted-message diagnostic subscribes for a signed kind-4 event, publishes it and reports whether an upstream acknowledged and returned it.
+Open Multirelay, add your upstream relay URLs and copy the private relay URL into your Nostr client. Rotating the token disconnects private clients. Enabling public access also opens `/api/v1/ws/ext/multirelay` without a token. You can disable either endpoint independently to disconnect its clients. The upstream table shows connection status, traffic counters and the latest relay notice. The NIP-17 diagnostic tests the configured relay pool. It encrypts a kind-14 message inside a signed kind-1059 gift wrap, then checks that an upstream acknowledges and returns that wrap. It defaults to a temporary self-message. With a distinct recipient it also publishes a separately encrypted sender copy. This diagnostic uses the configured upstreams directly and does not discover a recipient’s inbox relays.
+
+Select **NIP-11 config** to edit the relay name, contact, supported NIPs and other relay information. Clients can fetch the saved document with an HTTP GET at an enabled relay URL using `Accept: application/nostr+json`. A private URL requires its current token.
 
 ## Relay behavior
 

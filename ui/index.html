@@ -15,6 +15,7 @@
       </header>
       <section>
         <h2>Client access</h2>
+        <button id="open-info" type="button" disabled>NIP-11 config</button>
         <label class="toggle"
           ><input id="private" type="checkbox" /> Enable private access</label
         >
@@ -73,13 +74,13 @@
       <section>
         <h2>Test an encrypted message</h2>
         <p>
-          Send a NIP-04 direct message through the relay pool and check whether
-          it comes back.
+          Send a NIP-17 gift-wrapped test message through the configured relays
+          and check whether they return it.
         </p>
         <label for="recipient">Recipient public key (optional)</label
         ><input
           id="recipient"
-          placeholder="Temporary recipient if empty"
+          placeholder="Sender’s public key if empty"
           autocomplete="off"
         />
         <label for="sender">Sender private key (optional)</label
@@ -102,5 +103,52 @@
       </section>
       <p role="status" id="feedback"></p>
     </main>
+    <dialog id="info-dialog" aria-labelledby="info-title">
+      <form id="info-form">
+        <h2 id="info-title">NIP-11 relay information</h2>
+        <p>Clients can read these values at an enabled relay URL.</p>
+        <label for="info-name">Relay name</label
+        ><input id="info-name" name="name" autofocus />
+        <label for="info-description">Description</label
+        ><textarea id="info-description" name="description" rows="2"></textarea>
+        <label for="info-contact">Contact URI</label
+        ><input
+          id="info-contact"
+          name="contact"
+          type="url"
+          placeholder="mailto:ops@example.org"
+        />
+        <label for="info-pubkey">Admin public key (hex)</label
+        ><input id="info-pubkey" name="pubkey" pattern="[0-9a-f]{64}" />
+        <label for="info-nips">Supported NIPs (comma-separated)</label
+        ><input id="info-nips" name="supported_nips" placeholder="1, 11" />
+        <details>
+          <summary>More relay information</summary>
+          <label for="info-self">Relay public key (hex)</label
+          ><input id="info-self" name="self" pattern="[0-9a-f]{64}" />
+          <label for="info-icon">Icon URL</label
+          ><input id="info-icon" name="icon" type="url" />
+          <label for="info-banner">Banner URL</label
+          ><input id="info-banner" name="banner" type="url" />
+          <label for="info-software">Software URL</label
+          ><input id="info-software" name="software" type="url" />
+          <label for="info-version">Software version</label
+          ><input id="info-version" name="version" />
+          <label for="info-terms">Terms of service URL</label
+          ><input id="info-terms" name="terms_of_service" type="url" />
+          <label for="info-extra">Additional NIP-11 fields (JSON object)</label
+          ><textarea
+            id="info-extra"
+            rows="3"
+            placeholder='{"limitation": {"max_subscriptions": 32}}'
+          ></textarea>
+        </details>
+        <p id="info-error" role="alert"></p>
+        <div class="row">
+          <button id="save-info" type="button">Save</button
+          ><button id="cancel-info" type="button">Cancel</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>
