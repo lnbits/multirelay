@@ -6,6 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[cfg(target_arch = "wasm32")]
 mod component;
+#[cfg(any(target_arch = "wasm32", test))]
+mod info;
+#[cfg(target_arch = "wasm32")]
+use info::RelayInfo;
 
 const MAX_SUBSCRIPTIONS: usize = 32;
 const MAX_PENDING: usize = 128;

@@ -33,13 +33,12 @@ interface nostr {
   record public-key { public-key: string }
   record event { event-json: string }
   record valid { valid: bool }
-  record encrypt { private-key: string, public-key: string, plaintext: string }
-  record encrypted { ciphertext: string }
-  record sign { private-key: string, event-json: string }
+  record secret { private-key: string }
+  record gift { private-key: string, event-json: string, recipient: string }
   generate-keypair: func() -> keys;
   normalize-public-key: func(request: public-key) -> public-key;
-  nip04-encrypt: func(request: encrypt) -> encrypted;
-  sign-event: func(request: sign) -> event;
+  get-public-key: func(request: secret) -> public-key;
+  gift-wrap: func(request: gift) -> event;
   verify-event: func(request: event) -> valid;
 }
 

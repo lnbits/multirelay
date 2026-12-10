@@ -2,10 +2,11 @@
   "id": "multirelay",
   "name": "Multirelay",
   "short_description": "Connect Nostr clients to a shared pool of relays.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "min_lnbits_version": "1.7.1",
   "extension_type": "wasm",
   "admin_only": true,
+  "websocket_info_media_type": "application/nostr+json",
   "wasm": {
     "module": "wasm/multirelay.wasm",
     "wit": "wasm/multirelay.wit",

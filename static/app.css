@@ -100,3 +100,26 @@ td:first-child {
   border-left: 3px solid currentColor;
   padding: 0.5rem;
 }
+dialog {
+  color: CanvasText;
+  background: Canvas;
+  border: 1px solid color-mix(in srgb, CanvasText 35%, Canvas);
+  border-radius: 0.5rem;
+  width: min(32rem, calc(100% - 2rem));
+  max-height: 85vh;
+  padding: 1.5rem;
+}
+dialog::backdrop {
+  background: rgb(0 0 0 / 48%);
+}
+dialog textarea {
+  width: 100%;
+  font: inherit;
+  resize: vertical;
+}
+dialog details {
+  margin-top: 1rem;
+}
+dialog summary {
+  cursor: pointer;
+}
