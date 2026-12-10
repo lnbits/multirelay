@@ -1,0 +1,30 @@
+# Multirelay
+
+Multirelay is an admin-managed Nostr relay multiplexer for LNbits. Clients connect to one WebSocket. The extension forwards subscriptions and signed events to the configured public `wss://` relays and shares the same upstream sockets across clients. Upstream relays provide the event history.
+
+## Use
+
+Install the runtime ZIP on LNbits with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/4d4ad3829a81c841f2e6b2366580ce669698ccda).
+
+Open Multirelay, add your upstream relay URLs and copy the private relay URL into your Nostr client. Rotating the token disconnects private clients. Enabling public access also opens `/api/v1/ws/ext/multirelay` without a token. You can disable either endpoint independently to disconnect its clients. The upstream table shows connection status, traffic counters and the latest relay notice. The encrypted-message diagnostic subscribes for a signed kind-4 event, publishes it and reports whether an upstream acknowledged and returned it.
+
+## Relay behavior
+
+- Each `REQ` receives an independent upstream subscription ID. Filters are forwarded to each connected relay, including newly connected relays. A replacement `REQ`, a `CLOSE`, or a client disconnect releases the previous subscription.
+- Signed events from upstreams are checked against the subscription and delivered once per event ID per subscription. The extension stores seen IDs for active subscriptions and removes them in batches after closure.
+- Clients receive a single `EOSE` when every queried upstream has finished or disconnected. Five seconds is the fallback deadline. On the current host the extension observes it on the next socket callback or maintenance tick. With silent peers, the minute schedule can delay delivery. Live events continue after `EOSE`.
+- A publication goes to all connected relays. The first affirmative upstream `OK` acknowledges it to the publisher. A rejection from one relay leaves the remaining relays a chance to accept. When every relay rejects or the confirmation window expires, the publisher receives a negative `OK`.
+- Adding a relay saves its URL immediately. The dashboard then attempts to connect. The maintenance schedule retries offline relays and restores connections after a restart. Socket and invocation limits come from LNbits. Idle client routing records expire after 24 hours.
+- Supported client commands are `REQ`, `EVENT`, and `CLOSE`. Upstream relays that require a signer for NIP-42 authentication need separate support.
+- The WASM host exposes text frames and connection state. WebSocket ping latency is unavailable on this host revision.
+
+## Build and verify
+
+Use Rust 1.96.1, the `wasm32-wasip2` target, a WASI C compiler for the Nostr crate, Node.js, and Python 3.12. Set `CC_wasm32_wasip2` and `AR_wasm32_wasip2` to the WASI SDK's clang and llvm-ar. For a toolchain with an external sysroot also set `CFLAGS_wasm32_wasip2`. CI pins the SDK download and its checksum.
+
+- `make check` checks Rust formatting, browser JavaScript and runs Rust unit tests.
+- `make build` builds the component into `wasm/multirelay.wasm`.
+- `make package` writes the installable runtime package to `dist/multirelay.zip`.
+- `make test-integration LNBITS_CORE_PATH=/path/to/lnbits PYTHON=/path/to/lnbits/.venv/bin/python` rebuilds and tests the ZIP. Install the core checkout's locked test dependencies first. The suite uses a temporary SQLite database, real Wasmtime invocations, ordinary WebSocket clients and two local relay peers. It runs independently of live LNbits instances and public relays.
+
+CI runs on branches and pull requests. A matching version tag such as `v0.1.0` publishes the tested runtime ZIP and SHA-256 checksum.

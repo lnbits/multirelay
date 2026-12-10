@@ -1,0 +1,113 @@
+{
+  "id": "multirelay",
+  "name": "Multirelay",
+  "short_description": "Connect Nostr clients to a shared pool of relays.",
+  "version": "0.1.0",
+  "min_lnbits_version": "1.7.1",
+  "extension_type": "wasm",
+  "admin_only": true,
+  "wasm": {
+    "module": "wasm/multirelay.wasm",
+    "wit": "wasm/multirelay.wit",
+    "world": "multirelay",
+    "exports": [
+      {
+        "name": "dashboard",
+        "visibility": "authenticated",
+        "sync": true
+      },
+      {
+        "name": "configure",
+        "visibility": "authenticated",
+        "sync": true
+      },
+      {
+        "name": "test-message",
+        "visibility": "authenticated",
+        "sync": true
+      },
+      {
+        "name": "client-event",
+        "visibility": "event",
+        "sync": true
+      },
+      {
+        "name": "relay-event",
+        "visibility": "event",
+        "sync": true
+      },
+      {
+        "name": "maintain",
+        "visibility": "event",
+        "sync": true
+      }
+    ]
+  },
+  "events": {
+    "onWebSocket": "relay-event",
+    "onWebSocketClient": "client-event"
+  },
+  "ui_routes": [
+    {
+      "path": "/multirelay",
+      "entrypoint": "ui/index.html",
+      "auth": "admin"
+    }
+  ],
+  "api_routes": [
+    {
+      "method": "GET",
+      "path": "/status",
+      "export": "dashboard",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/settings",
+      "export": "configure",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/test",
+      "export": "test-message",
+      "auth": "admin"
+    }
+  ],
+  "schedules": [
+    {
+      "handler": "maintain",
+      "cron_expression": "* * * * *",
+      "timezone": "UTC"
+    }
+  ],
+  "permissions": [
+    {
+      "id": "ext.storage.read",
+      "description": "Read relay settings and subscription routing state."
+    },
+    {
+      "id": "ext.storage.write",
+      "description": "Save relay settings, subscriptions and event IDs for deduplication."
+    },
+    {
+      "id": "websocket.listen",
+      "description": "Accept Nostr client connections."
+    },
+    {
+      "id": "websocket.connect",
+      "description": "Share connections to the configured public Nostr relays."
+    },
+    {
+      "id": "scheduler.extension",
+      "description": "Restore connections and clean up expired relay requests.",
+      "policies": [
+        {
+          "handler": "maintain",
+          "cron_expression": "* * * * *",
+          "timezone": "UTC"
+        }
+      ]
+    }
+  ]
+}

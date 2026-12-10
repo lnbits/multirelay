@@ -1,0 +1,87 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  unit:
+    name: Rust unit tests and frontend checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.96.1 --profile minimal --component rustfmt
+      - run: make check
+        env:
+          RUSTUP_TOOLCHAIN: 1.96.1
+
+  integration:
+    name: Package and test on LNbits
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      LNBITS_CORE_PATH: ${{ github.workspace }}/.ci/lnbits
+      RUSTUP_TOOLCHAIN: 1.96.1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.96.1 --profile minimal --target wasm32-wasip2
+      - name: Install WASI C toolchain
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-27/wasi-sdk-27.0-x86_64-linux.tar.gz
+          echo 'b7d4d944c88503e4f21d84af07ac293e3440b1b6210bfd7fe78e0afd92c23bc2  wasi-sdk-27.0-x86_64-linux.tar.gz' | sha256sum -c
+          tar xf wasi-sdk-27.0-x86_64-linux.tar.gz
+          echo "CC_wasm32_wasip2=$RUNNER_TEMP/wasi-sdk-27.0-x86_64-linux/bin/clang" >> "$GITHUB_ENV"
+          echo "AR_wasm32_wasip2=$RUNNER_TEMP/wasi-sdk-27.0-x86_64-linux/bin/llvm-ar" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          repository: lnbits/lnbits
+          ref: 4d4ad3829a81c841f2e6b2366580ce669698ccda
+          path: .ci/lnbits
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: '3.12'
+          working-directory: .ci/lnbits
+          cache-dependency-glob: 'uv.lock'
+      - run: uv sync --locked
+        working-directory: .ci/lnbits
+      - run: make test-integration PYTHON="$LNBITS_CORE_PATH/.venv/bin/python"
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 -c 'import json, os; assert "v"+json.load(open("config.json"))["version"] == os.environ["GITHUB_REF_NAME"]'
+      - run: cd dist && sha256sum multirelay.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: multirelay-package
+          path: |
+            dist/multirelay.zip
+            dist/SHA256SUMS
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: integration
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: multirelay-package
+      - run: gh release create "$GITHUB_REF_NAME" multirelay.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

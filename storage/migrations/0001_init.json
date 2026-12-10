@@ -1,0 +1,38 @@
+{
+  "operations": [
+    {
+      "op": "create_table",
+      "table": "records",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "op": "create_table",
+      "table": "seen",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "subscription",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "op": "create_index",
+      "table": "seen",
+      "name": "seen_subscription",
+      "field": "subscription"
+    }
+  ]
+}
