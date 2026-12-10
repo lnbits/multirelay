@@ -189,7 +189,7 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
 
         api, base_ws = host.api, host.websocket_url
         get, configure = host.get, host.configure
-        for name in ("app.js", "app.css"):
+        for name in ("app.js", "app.css", "assets/icon.png"):
             asset = await api.get("/ext-assets/multirelay/" + name)
             assert asset.status_code == 200 and len(asset.content) > 100
         # The opaque iframe can only load assets mounted by the extension host.
