@@ -1,30 +1,18 @@
-"""Exercise the release ZIP, LNbits routes, Wasmtime, SQLite and two WebSocket peers."""
+"""Exercise the release manifest and routing against controllable WebSocket peers."""
 
 import asyncio
 import json
 import re
-import socket
-from contextlib import AsyncExitStack, asynccontextmanager
-from pathlib import Path
+from contextlib import AsyncExitStack
 from zipfile import ZipFile
 
-import httpx
 import nostr_sdk as sdk
 import pytest
-import uvicorn
-from fastapi import FastAPI
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-ROOT = Path(__file__).resolve().parents[1]
-BASE = "/api/v1/ext/multirelay"
-WS = "/api/v1/ws/ext/multirelay"
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
+from relay_host import BASE, RELAY_URLS, ROOT, frame, packaged_host, signed
 
 
 class Relay:
@@ -46,18 +34,6 @@ class Relay:
 
     async def send(self, *frame):
         await self.socket.send(json.dumps(frame))
-
-
-def signed():
-    return json.loads(
-        sdk.EventBuilder(sdk.Kind(1), "hello")
-        .sign_with_keys(sdk.Keys.generate())
-        .as_json()
-    )
-
-
-async def frame(ws):
-    return json.loads(await asyncio.wait_for(ws.recv(), 6))
 
 
 def test_release_manifest_matches_compiled_component():
@@ -87,111 +63,25 @@ def test_release_manifest_matches_compiled_component():
 
 @pytest.mark.anyio
 async def test_packaged_multirelay(tmp_path, monkeypatch):
-    # Core opens its primary database at import time.
-    monkeypatch.setenv("LNBITS_DATA_FOLDER", str(tmp_path))
-    monkeypatch.setenv("LNBITS_DATABASE_URL", "")
-    monkeypatch.setenv("LNBITS_BACKEND_WALLET_CLASS", "FakeWallet")
-    from lnbits.core.crud.extensions import create_installed_extension
-    from lnbits.core.helpers import migrate_databases
-    from lnbits.core.models.extensions import InstallableExtension
-    from lnbits.core.views.websocket_api import websocket_router
-    from lnbits.core.wasm_ext.api import outbound_websockets as outbound
-    from lnbits.core.wasm_ext.api.permissions import validate_wasm_extension_permissions
-    from lnbits.core.wasm_ext.routes.register import (
-        register_wasm_extension,
-        unregister_wasm_extension,
-    )
-    from lnbits.core.wasm_ext.storage.crud import migrate_wasm_extension_database
-    from lnbits.core.wasm_ext.wasm.invoke import invoke_wasm_extension_export
-    from lnbits.core.wasm_ext.wasm.loader import load_wasm_extension
-    from lnbits.decorators import check_admin
-    from lnbits.settings import settings
-
-    monkeypatch.setattr(settings, "lnbits_admin_extensions", ["multirelay"])
-    monkeypatch.setattr(settings, "lnbits_extensions_deactivate_all", False)
-    extensions = tmp_path / "extensions"
-    monkeypatch.setattr(settings, "lnbits_wasm_extensions_path", str(extensions))
-    with ZipFile(ROOT / "dist/multirelay.zip") as archive:
-        assert all(
-            p.startswith("multirelay/") and not p.endswith(".py")
-            for p in archive.namelist()
-        )
-        archive.extractall(extensions)
-    await migrate_databases()
-    ext = load_wasm_extension("multirelay")
-    installed = InstallableExtension(
-        id=ext.id,
-        name=ext.name,
-        version=ext.version,
-        active=True,
-        permissions=ext.config.permissions,
-    )
-    validate_wasm_extension_permissions(installed, installed.permissions, ext.config)
-    await create_installed_extension(installed)
-    await migrate_wasm_extension_database(installed)
-    app = FastAPI()
-    app.include_router(websocket_router)
-    await register_wasm_extension(app, ext.id)
-
     async with AsyncExitStack() as stack:
-        stack.callback(unregister_wasm_extension, app, ext.id)
         peers = [Relay(), Relay()]
-        urls = ["wss://first.example/", "wss://second.example/"]
         local = {}
-        for url, peer in zip(urls, peers, strict=True):
+        for url, peer in zip(RELAY_URLS, peers, strict=True):
             server = await stack.enter_async_context(serve(peer.accept, "127.0.0.1", 0))
             local[url] = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
 
-        # Only the public-network dialer is replaced. LNbits owns both socket
-        # lifecycles, dispatches all callbacks, and validates every host import.
-        @asynccontextmanager
-        async def dial(url, **_):
-            if url not in local:
-                raise OSError("Test relay unavailable")
-            async with connect(local[url], proxy=None) as conn:
-                yield conn
-
-        monkeypatch.setattr(outbound, "safe_websocket", dial)
-        stack.push_async_callback(outbound.outbound_websockets.stop, ext.id)
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-        api_server = uvicorn.Server(
-            uvicorn.Config(app, lifespan="off", log_level="error", ws="websockets-sansio")
+        host = await stack.enter_async_context(
+            packaged_host(tmp_path, monkeypatch, local)
         )
-        serving = asyncio.create_task(api_server.serve(sockets=[listener]))
+        from lnbits.core.wasm_ext.wasm.invoke import invoke_wasm_extension_export
 
-        async def stop():
-            api_server.should_exit = True
-            await asyncio.wait_for(serving, 8)
-            listener.close()
-
-        stack.push_async_callback(stop)
-        async with asyncio.timeout(5):
-            while not api_server.started:
-                await asyncio.sleep(0.01)
-        api = await stack.enter_async_context(
-            httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}")
-        )
-        base_ws = f"ws://127.0.0.1:{port}{WS}"
-        assert (await api.get(BASE + "/status")).status_code in (401, 403)
-        app.dependency_overrides[check_admin] = lambda: True
-
-        async def get():
-            resp = await api.get(BASE + "/status")
-            resp.raise_for_status()
-            return resp.json()
-
-        async def configure(**data):
-            resp = await api.post(BASE + "/settings", json=data)
-            resp.raise_for_status()
-            return resp.json()
-
+        api, base_ws = host.api, host.websocket_url
+        get, configure = host.get, host.configure
         for name in ("app.js", "app.css"):
             asset = await api.get("/ext-assets/multirelay/" + name)
             assert asset.status_code == 200 and len(asset.content) > 100
         # The opaque iframe can only load assets mounted by the extension host.
-        html = (extensions / "multirelay/ui/index.html").read_text()
+        html = (tmp_path / "extensions/multirelay/ui/index.html").read_text()
         for asset_path in re.findall(r'(?:src|href)="([^"]+)"', html):
             assert (await api.get(asset_path)).status_code == 200
         status = await get()
@@ -200,7 +90,7 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
             with pytest.raises(InvalidStatus):
                 async with connect(path, proxy=None):
                     pytest.fail("Unauthorized client admitted")
-        for url in urls:
+        for url in RELAY_URLS:
             await configure(action="add", url=url)
             await configure(action="connect", url=url)
         await configure(action="access", public=True)
@@ -235,12 +125,16 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         await asyncio.sleep(5.05)
         with pytest.raises(ValueError, match="Cannot open WebSocket"):
             await invoke_wasm_extension_export(
-                ext.id, "maintain", {}, owner_id="extension:multirelay", context="schedule"
+                "multirelay",
+                "maintain",
+                {},
+                owner_id="extension:multirelay",
+                context="schedule",
             )
         assert await frame(b) == ["EOSE", "feed"]
         relays = {r["url"]: r for r in (await get())["relays"]}
         assert relays[offline]["failures"] == 1 and not relays[offline]["connected"]
-        assert all(relays[url]["connected"] for url in urls)
+        assert all(relays[url]["connected"] for url in RELAY_URLS)
         await configure(action="remove", url=offline)
         late = signed()
         await peers[0].send("EOSE", wire_b)
@@ -262,7 +156,11 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
                 await asyncio.sleep(0.02)
         await asyncio.sleep(2.05)
         await invoke_wasm_extension_export(
-            ext.id, "maintain", {}, owner_id="extension:multirelay", context="schedule"
+            "multirelay",
+            "maintain",
+            {},
+            owner_id="extension:multirelay",
+            context="schedule",
         )
         assert await peers[1].next("REQ") == ["REQ", wire_b, *req[2:]]
         assert peers[1].connections == 2
@@ -315,5 +213,5 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         assert failed.is_error
         relays = {r["url"]: r for r in (await get())["relays"]}
         assert relays[offline]["failures"] == 1 and not relays[offline]["connected"]
-        assert all(relays[url]["connected"] for url in urls)
+        assert all(relays[url]["connected"] for url in RELAY_URLS)
         await configure(action="remove", url=offline)

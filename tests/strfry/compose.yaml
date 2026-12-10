@@ -1,0 +1,16 @@
+x-relay: &relay
+  # strfry 1.1.2-150-ge96f967, multi-platform image
+  image: ghcr.io/hoytech/strfry@sha256:4773acf70ba58196ba9f5b3dcf73de59aaa500e1ce6460c97ed7d788683a72e4
+  volumes:
+    - ./strfry.conf:/etc/strfry.conf:ro
+  ports:
+    - '127.0.0.1::7777'
+  healthcheck:
+    test: ["CMD", "nc", "-z", "127.0.0.1", "7777"]
+    interval: 1s
+    timeout: 2s
+    retries: 20
+
+services:
+  relay-a: *relay
+  relay-b: *relay

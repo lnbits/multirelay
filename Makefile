@@ -1,4 +1,4 @@
-.PHONY: check test-unit build package test-integration
+.PHONY: check test-unit build package test-integration test-compose test-compose-package
 CARGO ?= cargo
 PYTHON ?= python3
 LNBITS_CORE_PATH ?= ../../..
@@ -15,3 +15,7 @@ package: build
 	$(PYTHON) dev/package.py
 test-integration: package
 	PYTHONPATH="$(abspath $(LNBITS_CORE_PATH))" $(PYTHON) -m pytest -q -o addopts= --confcutdir=tests tests/test_integration.py
+test-compose: package
+	$(MAKE) test-compose-package
+test-compose-package:
+	PYTHONPATH="$(abspath $(LNBITS_CORE_PATH))" $(PYTHON) -m pytest -q -o addopts= --confcutdir=tests tests/test_strfry.py

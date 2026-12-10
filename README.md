@@ -26,5 +26,6 @@ Use Rust 1.96.1, the `wasm32-wasip2` target, a WASI C compiler for the Nostr cra
 - `make build` builds the component into `wasm/multirelay.wasm`.
 - `make package` writes the installable runtime package to `dist/multirelay.zip`.
 - `make test-integration LNBITS_CORE_PATH=/path/to/lnbits PYTHON=/path/to/lnbits/.venv/bin/python` rebuilds and tests the ZIP. Install the core checkout's locked test dependencies first. The suite uses a temporary SQLite database, real Wasmtime invocations, ordinary WebSocket clients and two local relay peers. It runs independently of live LNbits instances and public relays.
+- `make test-compose LNBITS_CORE_PATH=/path/to/lnbits PYTHON=/path/to/lnbits/.venv/bin/python` builds the ZIP and tests it against two independent strfry relays. It requires Docker with Compose v2. Each run creates a temporary Compose project, binds random loopback ports and removes the containers afterward. The tests seed overlapping histories, verify deduplication and a single `EOSE`, and query both upstream databases over WebSocket after publishing through Multirelay.
 
-CI runs on branches and pull requests. A matching version tag such as `v0.1.0` publishes the tested runtime ZIP and SHA-256 checksum.
+CI runs on branches and pull requests. A separate Compose job downloads and tests the same ZIP as the host integration job. A matching version tag such as `v0.1.0` publishes the verified ZIP and SHA-256 checksum after both jobs pass.
