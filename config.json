@@ -85,7 +85,8 @@
       "export": "relay-info",
       "auth": "public",
       "ownerContext": "websocket-handshake",
-      "response_media_type": "application/nostr+json"
+      "response_mode": "http",
+      "openapi": "openapi.json#/relayInfo"
     },
     {
       "method": "GET",
@@ -93,7 +94,8 @@
       "export": "relay-info",
       "auth": "public",
       "ownerContext": "websocket-handshake",
-      "response_media_type": "application/nostr+json"
+      "response_mode": "http",
+      "openapi": "openapi.json#/relayInfo"
     }
   ],
   "schedules": [

@@ -108,6 +108,11 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
         frame_config.raise_for_status()
         (await user.get(frame_config.json()["frameUrl"])).raise_for_status()
 
+        schema = (await user.get("/openapi.json")).json()
+        for path in (BASE, BASE + "/{token}"):
+            responses = schema["paths"][path]["get"]["responses"]
+            assert "application/nostr+json" in responses["200"]["content"]
+            assert "404" in responses
         previous = await admin.get()
         accept = {"Accept": "application/nostr+json"}
         assert (await user.get(BASE, headers=accept)).status_code == 404
@@ -143,6 +148,7 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
                 11,
             ]
             assert info.headers["content-type"] == "application/nostr+json"
+            assert info.headers["cache-control"] == "no-store"
             assert info.headers["access-control-allow-origin"] == "*"
             assert "GET" in info.headers["access-control-allow-methods"]
             assert "Accept" in info.headers["access-control-allow-headers"]
@@ -152,7 +158,11 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
             assert (
                 await reader.get(private_url, params={"token": "invalid"})
             ).json() == document
-            assert (await reader.get(BASE + "/invalid")).status_code == 404
+            denied = await reader.get(BASE + "/invalid")
+            assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+            assert denied.headers["content-type"] == "application/json"
+            assert denied.headers["cache-control"] == "no-store"
+            assert denied.headers["access-control-allow-origin"] == "*"
             await admin.configure(action="access", public=True)
             assert (await reader.get(BASE)).json() == document
             await admin.configure(action="private-access", private=False)

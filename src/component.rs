@@ -336,13 +336,26 @@ impl Guest for Component {
 
     fn relay_info(request: String) -> String {
         let access: Access = load("access");
-        if !access.accepts(input(&request)["token"].as_str()) {
-            return "{}".into();
-        }
-        let info = load::<Option<Value>>("nip11")
-            .and_then(|value| RelayInfo::parse(&value).ok())
-            .unwrap_or_default();
-        json!({"body": info}).to_string()
+        let (status, content_type, body) = if access.accepts(input(&request)["token"].as_str()) {
+            let info = load::<Option<Value>>("nip11")
+                .and_then(|value| RelayInfo::parse(&value).ok())
+                .unwrap_or_default();
+            (200, "application/nostr+json", json!(info))
+        } else {
+            (404, "application/json", json!({"detail": "Not found"}))
+        };
+        json!({
+            "status": status,
+            "headers": {
+                "Content-Type": content_type,
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "GET, OPTIONS",
+                "Access-Control-Allow-Headers": "Accept",
+                "Cache-Control": "no-store"
+            },
+            "body": body
+        })
+        .to_string()
     }
 
     fn client_event(request: String) -> String {

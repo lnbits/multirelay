@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  LNBITS_CORE_REVISION: f91470f7d853096470fc21d289632483eccd7157
+  LNBITS_CORE_REVISION: 697f718f27afd1cc1788fa2f6b08c87329c0c8a6
   LNBITS_CORE_PATH: ${{ github.workspace }}/.ci/lnbits
 
 concurrency:
