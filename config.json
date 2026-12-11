@@ -2,6 +2,7 @@
   "id": "multirelay",
   "name": "Multirelay",
   "short_description": "Connect Nostr clients to a shared pool of relays.",
+  "tile": "/multirelay/static/assets/icon.png",
   "version": "0.2.0",
   "min_lnbits_version": "1.7.1",
   "extension_type": "wasm",
