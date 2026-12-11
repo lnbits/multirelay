@@ -62,6 +62,12 @@ def test_release_manifest_matches_compiled_component():
             ("GET", "/", "relay-info"),
             ("GET", "/{token}", "relay-info"),
         ]
+        public_read = next(
+            p for p in manifest["permissions"] if p["id"] == "ext.storage.read_public"
+        )
+        assert public_read["policies"] == [
+            {"table_name": "records", "public_fields": ["relay_info"]}
+        ]
         assert all(r["auth"] == "admin" for r in manifest["ui_routes"])
         engine = Engine()
         component = Component(
@@ -140,6 +146,8 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
             headers={**accept, "Origin": "https://client.example"},
         ) as reader:
             private_url = BASE + "/" + previous["token"]
+            token_keys = ("token", "path_token", "pathToken")
+            query_token = dict.fromkeys(token_keys, previous["token"])
             info = await reader.get(private_url)
             assert info.status_code == 200 and info.json() == document
             parsed = sdk.RelayInformationDocument.from_json(info.text)
@@ -153,10 +161,13 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
             assert "GET" in info.headers["access-control-allow-methods"]
             assert "Accept" in info.headers["access-control-allow-headers"]
             assert (
-                await reader.get(BASE, params={"token": previous["token"]})
+                await reader.get(BASE, params=query_token)
             ).status_code == 404
             assert (
-                await reader.get(private_url, params={"token": "invalid"})
+                await reader.get(
+                    private_url,
+                    params=dict.fromkeys(token_keys, "invalid"),
+                )
             ).json() == document
             denied = await reader.get(BASE + "/invalid")
             assert denied.status_code == 404 and denied.json() == {
@@ -180,7 +191,7 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
             assert (await reader.get(BASE)).json() == document
             assert (await reader.get(private_url)).json() == document
             assert (
-                await reader.get(BASE + "/wrong", params={"token": previous["token"]})
+                await reader.get(BASE + "/wrong", params=query_token)
             ).status_code == 404
             with pytest.raises(InvalidStatus) as rejected:
                 async with connect(admin.websocket_url, proxy=None):
