@@ -159,12 +159,38 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
                 await reader.get(private_url, params={"token": "invalid"})
             ).json() == document
             denied = await reader.get(BASE + "/invalid")
-            assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+            assert denied.status_code == 404 and denied.json() == {
+                "detail": "Not found"
+            }
             assert denied.headers["content-type"] == "application/json"
             assert denied.headers["cache-control"] == "no-store"
             assert denied.headers["access-control-allow-origin"] == "*"
             await admin.configure(action="access", public=True)
             assert (await reader.get(BASE)).json() == document
+            permissions_url = "/api/v1/extension/multirelay/permissions"
+            grants_response = await admin.api.get(permissions_url)
+            grants_response.raise_for_status()
+            permissions = grants_response.json()["extension_permissions"]
+            without_listener = [p for p in permissions if p["id"] != "websocket.listen"]
+            (
+                await admin.api.put(
+                    permissions_url, json={"permissions": without_listener}
+                )
+            ).raise_for_status()
+            assert (await reader.get(BASE)).json() == document
+            assert (await reader.get(private_url)).json() == document
+            assert (
+                await reader.get(BASE + "/wrong", params={"token": previous["token"]})
+            ).status_code == 404
+            with pytest.raises(InvalidStatus) as rejected:
+                async with connect(admin.websocket_url, proxy=None):
+                    pytest.fail(
+                        "WebSocket accepted after revoking the listener permission"
+                    )
+            assert rejected.value.response.status_code == 403
+            (
+                await admin.api.put(permissions_url, json={"permissions": permissions})
+            ).raise_for_status()
             await admin.configure(action="private-access", private=False)
             assert (await reader.get(private_url)).status_code == 404
             assert (await reader.get(BASE)).json() == document

@@ -336,14 +336,15 @@ impl Guest for Component {
 
     fn relay_info(request: String) -> String {
         let access: Access = load("access");
-        let (status, content_type, body) = if access.accepts(input(&request)["token"].as_str()) {
-            let info = load::<Option<Value>>("nip11")
-                .and_then(|value| RelayInfo::parse(&value).ok())
-                .unwrap_or_default();
-            (200, "application/nostr+json", json!(info))
-        } else {
-            (404, "application/json", json!({"detail": "Not found"}))
-        };
+        let (status, content_type, body) =
+            if access.accepts(input(&request)["path"]["token"].as_str()) {
+                let info = load::<Option<Value>>("nip11")
+                    .and_then(|value| RelayInfo::parse(&value).ok())
+                    .unwrap_or_default();
+                (200, "application/nostr+json", json!(info))
+            } else {
+                (404, "application/json", json!({"detail": "Not found"}))
+            };
         json!({
             "status": status,
             "headers": {

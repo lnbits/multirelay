@@ -84,7 +84,7 @@
       "path": "/",
       "export": "relay-info",
       "auth": "public",
-      "ownerContext": "websocket-handshake",
+      "ownerContext": "extension-readonly",
       "response_mode": "http",
       "openapi": "openapi.json#/relayInfo"
     },
@@ -93,7 +93,7 @@
       "path": "/{token}",
       "export": "relay-info",
       "auth": "public",
-      "ownerContext": "websocket-handshake",
+      "ownerContext": "extension-readonly",
       "response_mode": "http",
       "openapi": "openapi.json#/relayInfo"
     }
