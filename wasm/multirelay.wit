@@ -16,6 +16,7 @@ interface host {
   record sent { sent: bool }
   record closed { closed: bool }
   storage-get: func(request: key) -> row;
+  storage-get-public: func(request: key) -> row;
   storage-set: func(request: write) -> done;
   storage-delete: func(request: key) -> done;
   storage-get-paginated: func(request: page-request) -> page;

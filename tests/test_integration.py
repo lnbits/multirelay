@@ -62,6 +62,12 @@ def test_release_manifest_matches_compiled_component():
             ("GET", "/", "relay-info"),
             ("GET", "/{token}", "relay-info"),
         ]
+        public_read = next(
+            p for p in manifest["permissions"] if p["id"] == "ext.storage.read_public"
+        )
+        assert public_read["policies"] == [
+            {"table_name": "records", "public_fields": ["relay_info"]}
+        ]
         assert all(r["auth"] == "admin" for r in manifest["ui_routes"])
         engine = Engine()
         component = Component(
@@ -140,6 +146,8 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
             headers={**accept, "Origin": "https://client.example"},
         ) as reader:
             private_url = BASE + "/" + previous["token"]
+            token_keys = ("token", "path_token", "pathToken")
+            query_token = dict.fromkeys(token_keys, previous["token"])
             info = await reader.get(private_url)
             assert info.status_code == 200 and info.json() == document
             parsed = sdk.RelayInformationDocument.from_json(info.text)
@@ -153,18 +161,47 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
             assert "GET" in info.headers["access-control-allow-methods"]
             assert "Accept" in info.headers["access-control-allow-headers"]
             assert (
-                await reader.get(BASE, params={"token": previous["token"]})
+                await reader.get(BASE, params=query_token)
             ).status_code == 404
             assert (
-                await reader.get(private_url, params={"token": "invalid"})
+                await reader.get(
+                    private_url,
+                    params=dict.fromkeys(token_keys, "invalid"),
+                )
             ).json() == document
             denied = await reader.get(BASE + "/invalid")
-            assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+            assert denied.status_code == 404 and denied.json() == {
+                "detail": "Not found"
+            }
             assert denied.headers["content-type"] == "application/json"
             assert denied.headers["cache-control"] == "no-store"
             assert denied.headers["access-control-allow-origin"] == "*"
             await admin.configure(action="access", public=True)
             assert (await reader.get(BASE)).json() == document
+            permissions_url = "/api/v1/extension/multirelay/permissions"
+            grants_response = await admin.api.get(permissions_url)
+            grants_response.raise_for_status()
+            permissions = grants_response.json()["extension_permissions"]
+            without_listener = [p for p in permissions if p["id"] != "websocket.listen"]
+            (
+                await admin.api.put(
+                    permissions_url, json={"permissions": without_listener}
+                )
+            ).raise_for_status()
+            assert (await reader.get(BASE)).json() == document
+            assert (await reader.get(private_url)).json() == document
+            assert (
+                await reader.get(BASE + "/wrong", params=query_token)
+            ).status_code == 404
+            with pytest.raises(InvalidStatus) as rejected:
+                async with connect(admin.websocket_url, proxy=None):
+                    pytest.fail(
+                        "WebSocket accepted after revoking the listener permission"
+                    )
+            assert rejected.value.response.status_code == 403
+            (
+                await admin.api.put(permissions_url, json={"permissions": permissions})
+            ).raise_for_status()
             await admin.configure(action="private-access", private=False)
             assert (await reader.get(private_url)).status_code == 404
             assert (await reader.get(BASE)).json() == document

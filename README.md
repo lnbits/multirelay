@@ -4,13 +4,15 @@ Multirelay is an admin-managed Nostr relay multiplexer for LNbits. Clients conne
 
 ## Use
 
-Install the runtime ZIP on LNbits with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/697f718f27afd1cc1788fa2f6b08c87329c0c8a6).
+Install the runtime ZIP on LNbits with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/4dc81397c6b75d941b68e1f27d3dba354d188cd5).
 
 To let another user manage Multirelay, grant access under **Extensions → Installed → Manage → Allowed users**. They can change the shared relay list, rotate the private token and run diagnostics. Removing their grant blocks further dashboard and management API access.
 
 Open Multirelay, add your upstream relay URLs and copy the private relay URL into your Nostr client. Rotating the token disconnects private clients. Enabling public access also opens `/api/v1/ext/multirelay` without a token. You can disable either endpoint independently to disconnect its clients. The upstream table shows connection status, traffic counters and the latest relay notice. The NIP-17 diagnostic tests the configured relay pool. It encrypts a kind-14 message inside a signed kind-1059 gift wrap, then checks that an upstream acknowledges and returns that wrap. It defaults to a temporary self-message. With a distinct recipient it also publishes a separately encrypted sender copy. This diagnostic uses the configured upstreams directly and does not discover a recipient’s inbox relays.
 
-Select **NIP-11 config** to edit the relay name, contact, supported NIPs and other relay information. Clients can fetch the saved document with an HTTP GET at an enabled relay URL using `Accept: application/nostr+json`. A private URL requires its current token.
+Select **NIP-11 config** to edit the relay information document. Its HTTP handler uses the existing `ext.storage.read_public` grant for the `records.relay_info` field. Approve this grant when upgrading. A private relay URL requires its current path token.
+
+The pinned LNbits host serves WASM results as HTTP 200 with `application/json`. NIP-11 discovery requires the host to send the extension’s `application/nostr+json` response. WebSocket connections work on this host.
 
 ## Relay behavior
 

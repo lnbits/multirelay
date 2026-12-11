@@ -84,7 +84,6 @@
       "path": "/",
       "export": "relay-info",
       "auth": "public",
-      "ownerContext": "websocket-handshake",
       "response_mode": "http",
       "openapi": "openapi.json#/relayInfo"
     },
@@ -93,9 +92,11 @@
       "path": "/{token}",
       "export": "relay-info",
       "auth": "public",
-      "ownerContext": "websocket-handshake",
       "response_mode": "http",
-      "openapi": "openapi.json#/relayInfo"
+      "openapi": "openapi.json#/relayInfo",
+      "path_params": {
+        "token": "path_token"
+      }
     }
   ],
   "schedules": [
@@ -109,6 +110,18 @@
     {
       "id": "ext.storage.read",
       "description": "Read relay settings and subscription routing state."
+    },
+    {
+      "id": "ext.storage.read_public",
+      "description": "Read the relay information document and its access policy.",
+      "policies": [
+        {
+          "table_name": "records",
+          "public_fields": [
+            "relay_info"
+          ]
+        }
+      ]
     },
     {
       "id": "ext.storage.write",

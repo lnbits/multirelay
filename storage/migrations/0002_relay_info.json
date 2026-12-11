@@ -1,0 +1,11 @@
+{
+  "operations": [
+    {
+      "op": "add_field",
+      "table": "records",
+      "field": "relay_info",
+      "type": "string",
+      "nullable": true
+    }
+  ]
+}

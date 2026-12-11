@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "tables": {
     "records": {
       "fields": [
@@ -10,6 +10,11 @@
         {
           "name": "value",
           "type": "string"
+        },
+        {
+          "name": "relay_info",
+          "type": "string",
+          "nullable": true
         }
       ]
     },
