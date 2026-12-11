@@ -1,3 +1,4 @@
+use nostr::nips::nip11::RelayInformationDocument;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use url::Url;
@@ -66,6 +67,8 @@ impl RelayInfo {
                 _ => {}
             }
         }
+        RelayInformationDocument::deserialize(value)
+            .map_err(|_| "Invalid NIP-11 relay information fields")?;
         Ok(Self(fields.clone()))
     }
 }
@@ -94,6 +97,8 @@ mod tests {
             json!({"supported_nips":[1,-2]}),
             json!({"icon":"javascript:alert(1)"}),
             json!({"contact":false}),
+            json!({"fees":{"publication":"free"}}),
+            json!({"limitation":{"max_subscriptions":"many"}}),
             json!({"description":"x".repeat(8192)}),
         ] {
             assert!(RelayInfo::parse(&document).is_err());

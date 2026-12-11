@@ -53,9 +53,16 @@ def test_release_manifest_matches_compiled_component():
     with ZipFile(ROOT / "dist/multirelay.zip") as archive:
         manifest = json.loads(archive.read("multirelay/config.json"))
         assert manifest["admin_only"] and manifest["extension_type"] == "wasm"
-        assert all(
-            r["auth"] == "admin" for r in manifest["api_routes"] + manifest["ui_routes"]
-        )
+        public_routes = [
+            (r["method"], r["path"], r["export"])
+            for r in manifest["api_routes"]
+            if r["auth"] != "admin"
+        ]
+        assert public_routes == [
+            ("GET", "/", "relay-info"),
+            ("GET", "/{token}", "relay-info"),
+        ]
+        assert all(r["auth"] == "admin" for r in manifest["ui_routes"])
         engine = Engine()
         component = Component(
             engine, archive.read("multirelay/" + manifest["wasm"]["module"])
@@ -102,9 +109,13 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
         (await user.get(frame_config.json()["frameUrl"])).raise_for_status()
 
         previous = await admin.get()
-        info_url = "/api/v1/ws/ext/multirelay"
         accept = {"Accept": "application/nostr+json"}
-        assert (await user.get(info_url, headers=accept)).status_code == 404
+        assert (await user.get(BASE, headers=accept)).status_code == 404
+        default = await user.get(BASE + "/" + previous["token"], headers=accept)
+        default.raise_for_status()
+        assert (
+            sdk.RelayInformationDocument.from_json(default.text).name() == "Multirelay"
+        )
         document = {
             "name": "Grant test",
             "contact": "mailto:relay@example.org",
@@ -120,18 +131,36 @@ async def test_granted_user_manages_shared_relays_until_revoked(tmp_path, monkey
         )
         assert invalid.json()["ok"] is False
         async with httpx.AsyncClient(
-            base_url=admin.api.base_url, headers=accept
+            base_url=admin.api.base_url,
+            headers={**accept, "Origin": "https://client.example"},
         ) as reader:
-            private_url = info_url + "/" + previous["token"]
+            private_url = BASE + "/" + previous["token"]
             info = await reader.get(private_url)
             assert info.status_code == 200 and info.json() == document
+            parsed = sdk.RelayInformationDocument.from_json(info.text)
+            assert parsed.name() == document["name"] and parsed.supported_nips() == [
+                1,
+                11,
+            ]
             assert info.headers["content-type"] == "application/nostr+json"
             assert info.headers["access-control-allow-origin"] == "*"
-            assert (await reader.get(info_url + "/invalid")).status_code == 404
+            assert "GET" in info.headers["access-control-allow-methods"]
+            assert "Accept" in info.headers["access-control-allow-headers"]
+            assert (
+                await reader.get(BASE, params={"token": previous["token"]})
+            ).status_code == 404
+            assert (
+                await reader.get(private_url, params={"token": "invalid"})
+            ).json() == document
+            assert (await reader.get(BASE + "/invalid")).status_code == 404
             await admin.configure(action="access", public=True)
-            assert (await reader.get(info_url)).json() == document
+            assert (await reader.get(BASE)).json() == document
+            await admin.configure(action="private-access", private=False)
+            assert (await reader.get(private_url)).status_code == 404
+            assert (await reader.get(BASE)).json() == document
+            await admin.configure(action="private-access", private=True)
             await admin.configure(action="access", public=False)
-            assert (await reader.get(info_url)).status_code == 404
+            assert (await reader.get(BASE)).status_code == 404
         for action in ("add", "connect"):
             result = await user.post(
                 BASE + "/settings", json={"action": action, "url": url}

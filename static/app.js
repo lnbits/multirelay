@@ -2,7 +2,7 @@
 const field = id => document.getElementById(id)
 const base = '/api/v1/ext/multirelay'
 const origin = new URL(location.href).origin
-const address = new URL('/api/v1/ws/ext/multirelay', origin)
+const address = new URL(base, origin)
 address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:'
 const channel = new MessageChannel()
 const pending = new Map()

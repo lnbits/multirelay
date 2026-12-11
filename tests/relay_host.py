@@ -82,7 +82,7 @@ async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0)
     from lnbits.core.models.extensions import InstallableExtension, UserExtension
     from lnbits.core.views.auth_api import auth_router
     from lnbits.core.views.extension_api import extension_router
-    from lnbits.core.views.websocket_api import websocket_router
+    from lnbits.core.views.websocket_api import extension_websocket_router
     from lnbits.core.wasm_ext.api import outbound_websockets as outbound
     from lnbits.core.wasm_ext.api.permissions import validate_wasm_extension_permissions
     from lnbits.core.wasm_ext.routes.register import (
@@ -132,7 +132,7 @@ async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0)
     app = FastAPI()
     app.include_router(auth_router)
     app.include_router(extension_router)
-    app.include_router(websocket_router)
+    app.include_router(extension_websocket_router)
     ext = await register_wasm_extension(app, "multirelay")
 
     async with AsyncExitStack() as stack:
@@ -173,7 +173,7 @@ async def packaged_host(tmp_path, monkeypatch, targets, *, install=True, port=0)
         api = await stack.enter_async_context(
             httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}")
         )
-        base_ws = f"ws://127.0.0.1:{port}/api/v1/ws/ext/multirelay"
+        base_ws = f"ws://127.0.0.1:{port}{BASE}"
         assert (await api.get(BASE + "/status")).status_code in (401, 403)
         admin_id = await sign_in_new_account(api)
         monkeypatch.setattr(settings, "lnbits_admin_users", [admin_id])
