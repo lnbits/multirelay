@@ -6,7 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 root = Path(__file__).resolve().parents[1]
 dist = root / "dist"
 dist.mkdir(exist_ok=True)
-paths = [root / "config.json", root / "LICENSE"]
+paths = [root / "config.json", root / "openapi.json", root / "LICENSE"]
 for directory in ("static", "storage", "ui", "wasm"):
     paths.extend(p for p in (root / directory).rglob("*") if p.is_file())
 with ZipFile(dist / "multirelay.zip", "w") as archive:

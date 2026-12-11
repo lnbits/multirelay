@@ -1,0 +1,14 @@
+{
+  "relayInfo": {
+    "summary": "Read the relay's NIP-11 information document",
+    "responses": {
+      "200": {
+        "description": "Relay information",
+        "content": {
+          "application/nostr+json": {"schema": {"type": "object"}}
+        }
+      },
+      "404": {"description": "Relay access is disabled or the token is invalid"}
+    }
+  }
+}

@@ -7,7 +7,6 @@
   "min_lnbits_version": "1.7.1",
   "extension_type": "wasm",
   "admin_only": true,
-  "websocket_info_media_type": "application/nostr+json",
   "wasm": {
     "module": "wasm/multirelay.wasm",
     "wit": "wasm/multirelay.wit",
@@ -26,6 +25,11 @@
       {
         "name": "test-message",
         "visibility": "authenticated",
+        "sync": true
+      },
+      {
+        "name": "relay-info",
+        "visibility": "public",
         "sync": true
       },
       {
@@ -74,6 +78,24 @@
       "path": "/test",
       "export": "test-message",
       "auth": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/",
+      "export": "relay-info",
+      "auth": "public",
+      "ownerContext": "websocket-handshake",
+      "response_mode": "http",
+      "openapi": "openapi.json#/relayInfo"
+    },
+    {
+      "method": "GET",
+      "path": "/{token}",
+      "export": "relay-info",
+      "auth": "public",
+      "ownerContext": "websocket-handshake",
+      "response_mode": "http",
+      "openapi": "openapi.json#/relayInfo"
     }
   ],
   "schedules": [

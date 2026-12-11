@@ -48,6 +48,7 @@ world multirelay {
   export dashboard: func(request: string) -> string;
   export configure: func(request: string) -> string;
   export test-message: func(request: string) -> string;
+  export relay-info: func(request: string) -> string;
   export client-event: func(request: string) -> string;
   export relay-event: func(request: string) -> string;
   export maintain: func(request: string) -> string;
