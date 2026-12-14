@@ -4,7 +4,7 @@ Multirelay is an admin-managed Nostr relay multiplexer for LNbits. Clients conne
 
 ## Use
 
-Install the runtime ZIP on LNbits with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/4dc81397c6b75d941b68e1f27d3dba354d188cd5).
+Install the runtime ZIP on LNbits with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/7ad1a25c71e7ac9e9f6b530c62a906d07b82972e).
 
 To let another user manage Multirelay, grant access under **Extensions → Installed → Manage → Allowed users**. They can change the shared relay list, rotate the private token and run diagnostics. Removing their grant blocks further dashboard and management API access.
 
@@ -12,7 +12,7 @@ Open Multirelay, add your upstream relay URLs and copy the private relay URL int
 
 Select **NIP-11 config** to edit the relay information document. Its HTTP handler uses the existing `ext.storage.read_public` grant for the `records.relay_info` field. Approve this grant when upgrading. A private relay URL requires its current path token.
 
-The pinned LNbits host serves WASM results as HTTP 200 with `application/json`. NIP-11 discovery requires the host to send the extension’s `application/nostr+json` response. WebSocket connections work on this host.
+Clients can fetch the document at either enabled relay URL with `Accept: application/nostr+json`. Invalid tokens and disabled URLs return HTTP 404.
 
 ## Relay behavior
 
