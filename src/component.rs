@@ -1,4 +1,5 @@
 use super::*;
+use bitcoin_hashes::Sha256;
 use serde::de::DeserializeOwned;
 
 wit_bindgen::generate!({path:"wasm/multirelay.wit",world:"multirelay"});
@@ -66,16 +67,55 @@ fn token() -> String {
     format!("{}{}", generate(), generate())
 }
 
-fn access() -> Access {
-    let mut access: Access = load("access");
-    if access.token.is_empty() {
-        access.token = token();
-        save("access", &access);
-    }
-    access
+#[derive(Deserialize)]
+struct PublishedInfo {
+    public: bool,
+    private_token_hash: Option<Sha256>,
+    document: RelayInfo,
 }
 
-fn status(state: &Router, access: &Access) -> String {
+fn published_info(row: &Value) -> Option<PublishedInfo> {
+    row["relay_info"]
+        .as_str()
+        .map(|value| serde_json::from_str(value).expect("invalid stored relay information"))
+}
+
+fn settings() -> (Access, RelayInfo) {
+    let row = read("records", "access").unwrap_or(Value::Null);
+    let mut access: Access = row["value"]
+        .as_str()
+        .map(|value| serde_json::from_str(value).expect("invalid stored access settings"))
+        .unwrap_or_default();
+    if let Some(info) = published_info(&row) {
+        return (access, info.document);
+    }
+    // Older installs stored the document separately from the access settings.
+    let info: RelayInfo = load("nip11");
+    if access.token.is_empty() {
+        access.token = token();
+    }
+    save_settings(&access, &info);
+    (access, info)
+}
+
+fn save_settings(access: &Access, info: &RelayInfo) {
+    let published = json!({
+        "public": access.public,
+        "private_token_hash": (!access.private_disabled).then(|| Sha256::hash(access.token.as_bytes())),
+        "document": info,
+    });
+    // One row update keeps HTTP access and WebSocket admission in sync.
+    write(
+        "records",
+        json!({
+            "id": "access",
+            "value": serde_json::to_string(access).expect("invalid access settings"),
+            "relay_info": published.to_string(),
+        }),
+    );
+}
+
+fn status(state: &Router, access: &Access, info: &RelayInfo) -> String {
     let relays: Vec<_> = state
         .relays
         .iter()
@@ -86,7 +126,7 @@ fn status(state: &Router, access: &Access) -> String {
             })
         })
         .collect();
-    json!({"public":access.public,"private":!access.private_disabled,"token":access.token,"relays":relays,"clients":state.clients.len(),"subscriptions":state.subs.len(),"probe":state.probe,"info":load::<RelayInfo>("nip11")}).to_string()
+    json!({"public":access.public,"private":!access.private_disabled,"token":access.token,"relays":relays,"clients":state.clients.len(),"subscriptions":state.subs.len(),"probe":state.probe,"info":info}).to_string()
 }
 
 fn error(message: &str) -> String {
@@ -238,22 +278,23 @@ impl Router {
 
 impl Guest for Component {
     fn dashboard(_: String) -> String {
-        status(&load("router"), &access())
+        let (access, info) = settings();
+        status(&load("router"), &access, &info)
     }
 
     fn configure(request: String) -> String {
         let data = input(&request);
         let now = host::now().timestamp;
         let mut state: Router = load("router");
-        let mut access = access();
+        let (mut access, info) = settings();
         match data["action"].as_str() {
             Some("save-info") => {
                 let info = match RelayInfo::parse(&data["info"]) {
                     Ok(info) => info,
                     Err(message) => return error(message),
                 };
-                save("nip11", &info);
-                return status(&state, &access);
+                save_settings(&access, &info);
+                return status(&state, &access, &info);
             }
             Some(action @ ("access" | "private-access")) => {
                 let public = action == "access";
@@ -266,7 +307,7 @@ impl Guest for Component {
                 } else {
                     access.private_disabled = !enabled;
                 }
-                save("access", &access);
+                save_settings(&access, &info);
                 if !enabled {
                     let ids: Vec<_> = state
                         .clients
@@ -281,7 +322,7 @@ impl Guest for Component {
             }
             Some("rotate") => {
                 access.token = token();
-                save("access", &access);
+                save_settings(&access, &info);
                 let ids: Vec<_> = state
                     .clients
                     .iter()
@@ -331,18 +372,26 @@ impl Guest for Component {
         }
         state.advance(now);
         state.flush();
-        status(&state, &access)
+        status(&state, &access, &info)
     }
 
     fn relay_info(request: String) -> String {
-        let access: Access = load("access");
-        let (status, content_type, body) = if access.accepts(input(&request)["token"].as_str()) {
-            let info = load::<Option<Value>>("nip11")
-                .and_then(|value| RelayInfo::parse(&value).ok())
-                .unwrap_or_default();
-            (200, "application/nostr+json", json!(info))
-        } else {
-            (404, "application/json", json!({"detail": "Not found"}))
+        let row = host::storage_get_public(&host::Key {
+            table: "records".into(),
+            id: "access".into(),
+        });
+        // The manifest maps the path to path_token. LNbits folds query keys to camelCase.
+        let params = input(&request);
+        let info = row
+            .data_json
+            .and_then(|row| published_info(&input(&row)))
+            .filter(|info| match params["path_token"].as_str() {
+                Some(token) => info.private_token_hash == Some(Sha256::hash(token.as_bytes())),
+                None => info.public,
+            });
+        let (status, content_type, body) = match info {
+            Some(info) => (200, "application/nostr+json", json!(info.document)),
+            None => (404, "application/json", json!({"detail": "Not found"})),
         };
         json!({
             "status": status,
@@ -429,6 +478,7 @@ impl Guest for Component {
     }
 
     fn maintain(_: String) -> String {
+        settings();
         let now = host::now().timestamp;
         let mut state: Router = load("router");
         state.advance(now);
