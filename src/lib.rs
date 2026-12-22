@@ -15,6 +15,8 @@ const MAX_SUBSCRIPTIONS: usize = 32;
 const MAX_PENDING: usize = 128;
 const MAX_FRAME: usize = 64 * 1024;
 const PROBE: &str = "diagnostic";
+const OFFLINE: &str = "error: no upstream relays connected";
+const ONLINE: &str = "upstream relays connected";
 
 #[derive(Default, Serialize, Deserialize)]
 struct Access {
@@ -25,6 +27,24 @@ struct Access {
 }
 
 impl Access {
+    // Only the host supplies this event envelope. Never inspect a Nostr frame
+    // or a URL parameter for an internal identity.
+    fn admit(&self, event: &Value, now: u64) -> Option<Client> {
+        let token = event["token"].as_str();
+        let internal_extension = match event.get("internalExtensionId") {
+            Some(Value::String(id)) if !id.is_empty() && event["token"].is_null() => {
+                Some(id.clone())
+            }
+            None if self.accepts(token) => None,
+            _ => return None,
+        };
+        Some(Client {
+            public: token.is_none() && internal_extension.is_none(),
+            internal_extension,
+            active_at: now,
+        })
+    }
+
     fn accepts(&self, token: Option<&str>) -> bool {
         match token {
             None => self.public,
@@ -46,6 +66,8 @@ struct Relay {
 
 #[derive(Serialize, Deserialize)]
 struct Client {
+    // Older router records only distinguish public and private URL clients.
+    internal_extension: Option<String>,
     public: bool,
     active_at: u64,
 }
@@ -80,6 +102,7 @@ struct Router {
     sequence: u64,
     relays: BTreeMap<String, Relay>,
     clients: BTreeMap<String, Client>,
+    internal_session: Option<String>,
     subs: BTreeMap<String, Subscription>,
     publications: BTreeMap<String, Publication>,
     retired: VecDeque<String>,
@@ -138,6 +161,64 @@ impl Router {
         } else if self.clients.contains_key(client) {
             self.outbox.push_back(Effect::Down(client.into(), frame));
         }
+    }
+
+    fn internal_clients(&self) -> BTreeMap<&str, usize> {
+        let mut callers = BTreeMap::new();
+        for id in self
+            .clients
+            .values()
+            .filter_map(|c| c.internal_extension.as_deref())
+        {
+            *callers.entry(id).or_default() += 1;
+        }
+        callers
+    }
+
+    fn notify_internal(&mut self, notice: &str) {
+        for (id, client) in &self.clients {
+            if client.internal_extension.is_some() {
+                self.outbox
+                    .push_back(Effect::Down(id.clone(), json!(["NOTICE", notice])));
+            }
+        }
+    }
+
+    fn connected(&mut self, id: &str, client: Client, session: Option<&str>) {
+        if client.internal_extension.is_some() {
+            let Some(session) = session.filter(|s| !s.is_empty()) else {
+                self.outbox.push_back(Effect::CloseClient(id.into()));
+                return;
+            };
+            if self
+                .internal_session
+                .as_deref()
+                .is_some_and(|s| s != session)
+            {
+                // A restart or re-registration may bypass closed callbacks.
+                // Keep relay settings and counters. The next maintenance pass
+                // opens by name, reusing sockets already restored by the host.
+                let old: Vec<_> = self
+                    .clients
+                    .iter()
+                    .filter(|(_, c)| c.internal_extension.is_some())
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for relay in self.relays.values_mut() {
+                    relay.socket = None;
+                    relay.retry_at = 0;
+                }
+                for id in old {
+                    self.disconnect(&id);
+                }
+            }
+            self.internal_session = Some(session.into());
+            if self.sockets().is_empty() {
+                self.outbox
+                    .push_back(Effect::Down(id.into(), json!(["NOTICE", OFFLINE])));
+            }
+        }
+        self.clients.insert(id.into(), client);
     }
 
     fn client_message(&mut self, client: &str, text: &str, now: u64, events: &impl Events) {
@@ -272,6 +353,7 @@ impl Router {
     }
 
     fn opened(&mut self, url: &str, socket: String, now: u64) {
+        let offline = self.sockets().is_empty();
         let Some(relay) = self.relays.get_mut(url) else {
             return;
         };
@@ -296,6 +378,9 @@ impl Router {
         if let Some(old) = old {
             self.lost(&old, now);
         }
+        if offline {
+            self.notify_internal(ONLINE);
+        }
     }
 
     fn lost(&mut self, socket: &str, now: u64) {
@@ -311,6 +396,9 @@ impl Router {
             }
         }
         self.finish_requests(now);
+        if self.sockets().is_empty() {
+            self.notify_internal(OFFLINE);
+        }
     }
 
     fn relay_message(&mut self, socket: &str, text: &str, now: u64, events: &impl Events) {
@@ -468,6 +556,7 @@ mod tests {
             r.clients.insert(
                 client.into(),
                 Client {
+                    internal_extension: None,
                     public: true,
                     active_at: 0,
                 },
@@ -498,6 +587,103 @@ mod tests {
         assert!(!a.accepts(Some("wrong")));
         a.private_disabled = true;
         assert!(a.accepts(None) && !a.accepts(Some("secret")));
+    }
+    fn internal_client() -> Client {
+        Access {
+            private_disabled: true,
+            ..Default::default()
+        }
+        .admit(
+            &json!({"internalExtensionId":"marketstalls", "token":null}),
+            42,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn only_a_trusted_internal_origin_bypasses_url_access() {
+        let client = internal_client();
+        assert_eq!(client.internal_extension.as_deref(), Some("marketstalls"));
+        assert!(!client.public);
+        let access = Access::default();
+        for event in [
+            json!({"token":"marketstalls"}),
+            json!({"text":"{\"internalExtensionId\":\"marketstalls\"}"}),
+            json!({"internalExtensionId":""}),
+            json!({"internalExtensionId":"marketstalls", "token":"private"}),
+        ] {
+            assert!(access.admit(&event, 42).is_none());
+        }
+        let old: Client = serde_json::from_value(json!({"public":false,"active_at":17})).unwrap();
+        assert!(old.internal_extension.is_none() && !old.public);
+        let old_router = serde_json::to_value(router()).unwrap();
+        let mut old_router = old_router.as_object().unwrap().clone();
+        old_router.remove("internal_session");
+        assert!(
+            serde_json::from_value::<Router>(Value::Object(old_router))
+                .unwrap()
+                .internal_session
+                .is_none()
+        );
+    }
+    #[test]
+    fn notices_only_reach_internal_clients_on_pool_transitions() {
+        let mut r = router();
+        r.connected("first", internal_client(), Some("session"));
+        r.relays.remove("a");
+        r.lost("a", 1);
+        assert!(replies(&r).is_empty());
+        r.relays.get_mut("b").unwrap().socket = None;
+        r.lost("b", 2);
+        r.connected("second", internal_client(), Some("session"));
+        assert_eq!(r.internal_clients()["marketstalls"], 2);
+        assert_eq!(
+            replies(&r),
+            vec![
+                ("first", &json!(["NOTICE", OFFLINE])),
+                ("second", &json!(["NOTICE", OFFLINE])),
+            ]
+        );
+        r.outbox.clear();
+        r.opened("b", "restored".into(), 5);
+        r.opened("b", "restored".into(), 6);
+        assert_eq!(
+            replies(&r),
+            vec![
+                ("first", &json!(["NOTICE", ONLINE])),
+                ("second", &json!(["NOTICE", ONLINE])),
+            ]
+        );
+    }
+    #[test]
+    fn restarted_target_retires_stale_internal_routes_and_reopens_named_relays() {
+        let mut r = router();
+        let db = Memory::default();
+        r.connected("first", internal_client(), Some("before"));
+        for c in ["first", "c"] {
+            r.client_message(c, r#"["REQ","same",{}]"#, 1, &db);
+        }
+        r.subs.get_mut("m1").unwrap().has_history = true;
+        r.relays.get_mut("a").unwrap().sent = 12;
+        r.outbox.clear();
+        r.connected("next", internal_client(), Some("after"));
+        assert_eq!(r.internal_clients()["marketstalls"], 1);
+        assert!(!r.clients.contains_key("first"));
+        assert_eq!(r.retired.front().unwrap(), "m1");
+        assert_eq!(r.subs.len(), 1);
+        assert_eq!(r.subs["m2"].client, "c");
+        assert_eq!(r.relays["a"].sent, 12);
+        assert!(r.sockets().is_empty());
+        assert_eq!(replies(&r), vec![("next", &json!(["NOTICE", OFFLINE]))]);
+        r.client_message("next", r#"["REQ","same",{}]"#, 2, &db);
+        r.outbox.clear();
+        r.opened("a", "new".into(), 3);
+        assert_eq!(r.sockets(), BTreeSet::from(["new".into()]));
+        assert_eq!(replies(&r), vec![("next", &json!(["NOTICE", ONLINE]))]);
+        assert!(
+            r.outbox
+                .iter()
+                .any(|e| matches!(e, Effect::Up(_, text) if input_json(text)[1] == "m3"))
+        );
     }
     #[test]
     fn validates_and_normalizes_relay_urls() {

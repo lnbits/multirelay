@@ -78,11 +78,15 @@ async function refresh() {
   const state = await api('/status')
   relayInfo = state.info
   field('open-info').disabled = !relayInfo
+  const callers = Object.entries(state.internalClients)
+    .map(([id, count]) => id + ' × ' + count)
+    .join(', ')
   field('summary').textContent =
     state.clients +
     ' connected clients · ' +
     state.subscriptions +
-    ' active subscriptions'
+    ' active subscriptions' +
+    (callers ? ' · Internal clients: ' + callers : '')
   field('public').checked = state.public
   field('private').checked = state.private
   field('private-link').hidden = !state.private

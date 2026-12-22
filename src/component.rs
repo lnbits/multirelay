@@ -126,7 +126,7 @@ fn status(state: &Router, access: &Access, info: &RelayInfo) -> String {
             })
         })
         .collect();
-    json!({"public":access.public,"private":!access.private_disabled,"token":access.token,"relays":relays,"clients":state.clients.len(),"subscriptions":state.subs.len(),"probe":state.probe,"info":info}).to_string()
+    json!({"public":access.public,"private":!access.private_disabled,"token":access.token,"relays":relays,"clients":state.clients.len(),"internalClients":state.internal_clients(),"subscriptions":state.subs.len(),"probe":state.probe,"info":info}).to_string()
 }
 
 fn error(message: &str) -> String {
@@ -312,7 +312,7 @@ impl Guest for Component {
                     let ids: Vec<_> = state
                         .clients
                         .iter()
-                        .filter(|(_, c)| c.public == public)
+                        .filter(|(_, c)| c.internal_extension.is_none() && c.public == public)
                         .map(|(id, _)| id.clone())
                         .collect();
                     for id in ids {
@@ -326,7 +326,7 @@ impl Guest for Component {
                 let ids: Vec<_> = state
                     .clients
                     .iter()
-                    .filter(|(_, c)| !c.public)
+                    .filter(|(_, c)| c.internal_extension.is_none() && !c.public)
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in ids {
@@ -413,10 +413,9 @@ impl Guest for Component {
             return error("Missing connection ID");
         };
         let kind = data["type"].as_str();
-        let credential = data["token"].as_str();
         if kind == Some("connect") {
             let access: Access = load("access");
-            return json!({"accept":access.accepts(credential)}).to_string();
+            return json!({"accept": access.admit(&data, 0).is_some()}).to_string();
         }
         let now = host::now().timestamp;
         let mut state: Router = load("router");
@@ -424,14 +423,8 @@ impl Guest for Component {
         match kind {
             Some("connected") => {
                 let access: Access = load("access");
-                if access.accepts(credential) {
-                    state.clients.insert(
-                        id.into(),
-                        Client {
-                            public: credential.is_none(),
-                            active_at: now,
-                        },
-                    );
+                if let Some(client) = access.admit(&data, now) {
+                    state.connected(id, client, data["internalSessionId"].as_str());
                 } else {
                     state.outbox.push_back(Effect::CloseClient(id.into()));
                 }
