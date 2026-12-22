@@ -79,6 +79,8 @@ struct Subscription {
     filters: Vec<Value>,
     has_history: bool,
     waiting: BTreeSet<String>,
+    #[serde(default)]
+    rejected: BTreeSet<String>,
     deadline: Option<u64>,
 }
 
@@ -273,6 +275,7 @@ impl Router {
                         .collect(),
                     has_history: false,
                     waiting: sockets.clone(),
+                    rejected: BTreeSet::new(),
                     deadline: Some(now + 5),
                 };
                 self.broadcast(&request_frame(&wire, &sub.filters), &sockets);
@@ -386,6 +389,7 @@ impl Router {
     fn lost(&mut self, socket: &str, now: u64) {
         for sub in self.subs.values_mut() {
             sub.waiting.remove(socket);
+            sub.rejected.remove(socket);
         }
         for p in self.publications.values_mut() {
             p.waiting.remove(socket);
@@ -452,6 +456,7 @@ impl Router {
                 relay.notice = message.chars().take(256).collect();
                 if let Some(sub) = self.subs.get_mut(subscription_id.as_str()) {
                     sub.waiting.remove(socket);
+                    sub.rejected.insert(socket.to_owned());
                 }
             }
             RelayMessage::Notice(message) => relay.notice = message.chars().take(256).collect(),
@@ -480,9 +485,21 @@ impl Router {
     }
 
     fn finish_requests(&mut self, now: u64) {
+        let sockets = self.sockets();
+        let mut rejected = Vec::new();
         let mut complete = Vec::new();
         for sub in self.subs.values_mut() {
-            if sub
+            // CLOSED is terminal for this upstream, even after its EOSE.
+            // Keep the subscription while any other upstream can deliver.
+            if !sockets.is_empty()
+                && sockets.is_subset(&sub.rejected)
+                && self
+                    .clients
+                    .get(&sub.client)
+                    .is_some_and(|c| c.internal_extension.is_some())
+            {
+                rejected.push((sub.client.clone(), sub.original.clone()));
+            } else if sub
                 .deadline
                 .is_some_and(|t| t <= now || sub.waiting.is_empty())
             {
@@ -490,6 +507,17 @@ impl Router {
                 sub.waiting.clear();
                 complete.push((sub.client.clone(), sub.original.clone()));
             }
+        }
+        for (client, id) in rejected {
+            self.close_subscription(&client, &id);
+            self.reply(
+                &client,
+                json!([
+                    "CLOSED",
+                    id,
+                    "error: all upstream relays rejected the subscription"
+                ]),
+            );
         }
         for (client, id) in complete {
             self.reply(&client, json!(["EOSE", id]));
@@ -685,6 +713,40 @@ mod tests {
                 .any(|e| matches!(e, Effect::Up(_, text) if input_json(text)[1] == "m3"))
         );
     }
+    #[test]
+    fn internal_subscription_needs_at_least_one_willing_upstream() {
+        let db = Memory::default();
+        for mixed in [true, false] {
+            let mut r = router();
+            r.connected("first", internal_client(), Some("session"));
+            r.client_message("first", r#"["REQ","orders",{"kinds":[4]}]"#, 1, &db);
+            let rejected = r#"["CLOSED","m1","auth-required: private details"]"#;
+            r.relay_message("a", rejected, 2, &db);
+            assert!(replies(&r).is_empty());
+            if mixed {
+                r.relay_message("b", r#"["EOSE","m1"]"#, 3, &db);
+                assert_eq!(replies(&r), vec![("first", &json!(["EOSE", "orders"]))]);
+                r.outbox.clear();
+                assert_eq!(r.subs.len(), 1);
+            }
+            r.relay_message("b", rejected, 4, &db);
+            assert!(r.subs.is_empty());
+            assert_eq!(
+                replies(&r),
+                vec![(
+                    "first",
+                    &json!([
+                        "CLOSED",
+                        "orders",
+                        "error: all upstream relays rejected the subscription"
+                    ])
+                )]
+            );
+            r.client_message("first", r#"["REQ","orders",{}]"#, 5, &db);
+            assert!(r.subs["m2"].rejected.is_empty());
+        }
+    }
+
     #[test]
     fn validates_and_normalizes_relay_urls() {
         assert_eq!(

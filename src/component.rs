@@ -175,11 +175,14 @@ impl Router {
                     }
                     self.delivering = Some(id.clone());
                     save("router", self);
-                    host::websocket_send_client(&host::Frame {
-                        connection_id: id,
+                    let result = host::websocket_send_client(&host::Frame {
+                        connection_id: id.clone(),
                         text: value.to_string(),
                     });
                     self.delivering = None;
+                    if !result.sent {
+                        self.disconnect(&id);
+                    }
                 }
                 Effect::CloseRelay(id) => {
                     save("router", self);

@@ -4,7 +4,7 @@ Multirelay is an admin-managed Nostr relay multiplexer for LNbits. Clients conne
 
 ## Use
 
-Install the runtime ZIP on LNbits 1.8.0-rc1 or later with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/64aed78e318d25c3149dc1abdd63768e4f970823).
+Install the runtime ZIP on LNbits 1.8.0-rc1 or later with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/685f9cb5049a5a941c8cc9ecfe521eaa13c6efab).
 
 To let another user manage Multirelay, grant access under **Extensions → Installed → Manage → Allowed users**. They can change the shared relay list, rotate the private token and run diagnostics. Removing their grant blocks further dashboard and management API access.
 
@@ -20,9 +20,9 @@ On an LNbits host with internal WebSocket support, approve the caller’s `webso
 
 Only LNbits sets `internalExtensionId` on a client callback. The handler checks that metadata and requires a null token for internal clients. It never uses a query parameter or client frame to identify an extension. The dashboard groups internal connections by calling extension. URL token rotation and URL access switches affect only the corresponding external clients. Revoke the caller’s grant to disconnect its internal clients.
 
-Internal clients receive a `NOTICE` with `error: no upstream relays connected` if none are connected at admission or when the last upstream disconnects. The next connection restores subscriptions and emits `upstream relays connected`. Clients can keep their subscriptions during an outage. A publication still needs a positive `OK` from an upstream, and that acknowledgment alone does not confirm delivery to the intended recipient.
+Internal clients receive a `NOTICE` with `error: no upstream relays connected` if none are connected at admission or when the last upstream disconnects. The next connection restores subscriptions and emits `upstream relays connected`. Clients can keep their subscriptions during an outage. If every connected upstream explicitly rejects an internal subscription, the client receives a sanitized `CLOSED` response and must resubscribe. A single rejection leaves other upstreams available. A publication still needs a positive `OK` from an upstream, and that acknowledgment alone does not confirm delivery to the intended recipient.
 
-After a restart or reactivation, the first internal client’s host-issued `internalSessionId` lets Multirelay retire stale internal routes and reopen named upstreams at the next maintenance tick. Relay settings, traffic counters and private credentials survive this process. Callers must reopen their own connections and resubscribe.
+After a restart, listen grant revocation or reactivation, the first internal client’s host-issued `internalSessionId` lets Multirelay retire stale internal routes and reopen named upstreams at the next maintenance tick. Relay settings, traffic counters and private credentials survive this process. Callers must reopen their own connections and resubscribe.
 
 ## Relay behavior
 
