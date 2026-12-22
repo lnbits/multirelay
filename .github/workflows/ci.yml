@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  LNBITS_CORE_REVISION: 7ad1a25c71e7ac9e9f6b530c62a906d07b82972e
+  LNBITS_CORE_REVISION: e40df1459b95ae194436e6f9434dee0fec52bb83
   LNBITS_CORE_PATH: ${{ github.workspace }}/.ci/lnbits
 
 concurrency:
@@ -115,6 +115,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: multirelay-package
-      - run: gh release create "$GITHUB_REF_NAME" multirelay.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+      - name: Publish the tested package
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" multirelay.zip SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" multirelay.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
