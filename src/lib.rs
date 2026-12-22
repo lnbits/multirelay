@@ -57,6 +57,7 @@ impl Access {
 struct Relay {
     name: String,
     socket: Option<String>,
+    pending_close: Option<(String, Vec<String>)>,
     sent: u64,
     received: u64,
     failures: u32,
@@ -206,8 +207,18 @@ impl Router {
                     .filter(|(_, c)| c.internal_extension.is_some())
                     .map(|(id, _)| id.clone())
                     .collect();
+                // Revoking listen permission leaves outbound sockets alive.
+                // Only send CLOSE once open by name confirms the same socket.
+                let retired: Vec<_> = self
+                    .subs
+                    .iter()
+                    .filter(|(_, s)| old.contains(&s.client))
+                    .map(|(wire, _)| wire.clone())
+                    .collect();
                 for relay in self.relays.values_mut() {
-                    relay.socket = None;
+                    if let Some(socket) = relay.socket.take() {
+                        relay.pending_close = Some((socket, retired.clone()));
+                    }
                     relay.retry_at = 0;
                 }
                 for id in old {
@@ -366,6 +377,16 @@ impl Router {
             return;
         }
         let old = relay.socket.replace(socket.clone());
+        if let Some((previous, retired)) = relay.pending_close.take()
+            && previous == socket
+        {
+            for wire in retired {
+                self.outbox.push_back(Effect::Up(
+                    VecDeque::from([socket.clone()]),
+                    json!(["CLOSE", wire]).to_string(),
+                ));
+            }
+        }
         for (wire, sub) in &mut self.subs {
             if let Some(old) = &old {
                 sub.waiting.remove(old);
@@ -711,6 +732,35 @@ mod tests {
             r.outbox
                 .iter()
                 .any(|e| matches!(e, Effect::Up(_, text) if input_json(text)[1] == "m3"))
+        );
+    }
+    #[test]
+    fn listener_reactivation_closes_retired_wires_only_on_reused_sockets() {
+        let mut r = router();
+        r.connected("first", internal_client(), Some("old"));
+        for c in ["first", "c"] {
+            r.client_message(c, r#"["REQ","same",{}]"#, 1, &Memory::default());
+        }
+        r.connected("next", internal_client(), Some("new"));
+        r.outbox.clear();
+        r.opened("a", "a".into(), 2);
+        r.opened("a", "a".into(), 3);
+        r.opened("b", "replacement".into(), 4);
+        let upstream: Vec<_> = r
+            .outbox
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Up(ids, text) => Some((ids[0].as_str(), input_json(text))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            upstream,
+            vec![
+                ("a", json!(["CLOSE", "m1"])),
+                ("a", json!(["REQ", "m2", {}])),
+                ("replacement", json!(["REQ", "m2", {}])),
+            ]
         );
     }
     #[test]
