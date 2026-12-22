@@ -4,7 +4,7 @@ Multirelay is an admin-managed Nostr relay multiplexer for LNbits. Clients conne
 
 ## Use
 
-Install the runtime ZIP on LNbits 1.8.0-rc1 or later with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/e40df1459b95ae194436e6f9434dee0fec52bb83).
+Install the runtime ZIP on LNbits 1.8.0-rc1 or later with inbound and outbound WASM WebSocket support. Approve the requested storage, WebSocket and extension scheduler permissions and activate the extension as admin-only. CI tests against the [LNbits host revision](https://github.com/lnbits/lnbits/commit/64aed78e318d25c3149dc1abdd63768e4f970823).
 
 To let another user manage Multirelay, grant access under **Extensions → Installed → Manage → Allowed users**. They can change the shared relay list, rotate the private token and run diagnostics. Removing their grant blocks further dashboard and management API access.
 
