@@ -430,3 +430,173 @@ async def test_packaged_multirelay(tmp_path, monkeypatch):
         assert relays[offline]["failures"] == 1 and not relays[offline]["connected"]
         assert all(relays[url]["connected"] for url in RELAY_URLS)
         await configure(action="remove", url=offline)
+
+
+async def install_internal_caller(stack, monkeypatch, tmp_path):
+    """Run a tiny WASM callback that returns each received frame unchanged."""
+    from collections import defaultdict
+
+    from fastapi import FastAPI
+    from wasmtime import wat2wasm
+
+    from lnbits.core.crud.extensions import create_installed_extension
+    from lnbits.core.models.extensions import InstallableExtension
+    from lnbits.core.wasm_ext.api.outbound_websockets import outbound_websockets
+    from lnbits.core.wasm_ext.api.permissions import validate_wasm_extension_permissions
+    from lnbits.core.wasm_ext.routes.register import (
+        register_wasm_extension,
+        unregister_wasm_extension,
+    )
+    from lnbits.core.wasm_ext.wasm import invoke
+    from lnbits.core.wasm_ext.wasm.loader import load_wasm_extension
+    from lnbits.settings import settings
+
+    monkeypatch.setattr(settings, "lnbits_admin_extensions", ["multirelay", "buyer"])
+    config = {
+        "id": "buyer",
+        "name": "Test client",
+        "short_description": "Test client",
+        "extension_type": "wasm",
+        "version": "0.1.0",
+        "admin_only": True,
+        "wasm": {
+            "module": "caller.wasm",
+            "exports": [{"name": "receive", "visibility": "event"}],
+        },
+        "events": {"onWebSocket": "receive"},
+        "permissions": [
+            {"id": "websocket.connect_internal", "policies": [{"id": "multirelay"}]}
+        ],
+    }
+    folder = tmp_path / "extensions/buyer"
+    folder.mkdir()
+    (folder / "config.json").write_text(json.dumps(config))
+    (folder / "caller.wasm").write_bytes(
+        wat2wasm((ROOT / "tests/caller.wat").read_text())
+    )
+    ext = load_wasm_extension("buyer")
+    installed = InstallableExtension(
+        id=ext.id,
+        name=ext.name,
+        version=ext.version,
+        active=True,
+        permissions=ext.config.permissions,
+    )
+    validate_wasm_extension_permissions(installed, installed.permissions, ext.config)
+    await create_installed_extension(installed)
+    app = FastAPI()
+    await register_wasm_extension(app, ext.id)
+    stack.callback(unregister_wasm_extension, app, ext.id)
+    stack.push_async_callback(outbound_websockets.stop, ext.id)
+
+    received = defaultdict(asyncio.Queue)
+    dispatch = invoke.invoke_wasm_extension_export
+
+    async def observe(*args, **kwargs):
+        result = await dispatch(*args, **kwargs)
+        if args[:2] == ("buyer", "receive"):
+            received[result["connectionId"]].put_nowait(result)
+        return result
+
+    monkeypatch.setattr(invoke, "invoke_wasm_extension_export", observe)
+    return outbound_websockets, received
+
+
+@pytest.mark.anyio
+async def test_internal_clients_share_upstreams_and_isolate_replies(
+    tmp_path, monkeypatch
+):
+    async with AsyncExitStack() as stack:
+        peers = [Relay(), Relay()]
+        local = {}
+        for url, peer in zip(RELAY_URLS, peers, strict=True):
+            server = await stack.enter_async_context(serve(peer.accept, "127.0.0.1", 0))
+            local[url] = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        host = await stack.enter_async_context(
+            packaged_host(tmp_path, monkeypatch, local)
+        )
+        sockets, received = await install_internal_caller(stack, monkeypatch, tmp_path)
+
+        async def send(client, *message):
+            await sockets.send("buyer", None, client, json.dumps(message))
+
+        async def receive(client):
+            event = await asyncio.wait_for(received[client].get(), 8)
+            assert event["type"] == "message", event
+            return json.loads(event["text"])
+
+        status = await host.configure(action="private-access", private=False)
+        assert not status["public"] and not status["private"]
+        for path in ["?internalExtensionId=buyer", "/buyer", "/" + status["token"]]:
+            with pytest.raises(InvalidStatus):
+                async with connect(host.websocket_url + path, proxy=None):
+                    pytest.fail("External client bypassed endpoint controls")
+        for url in RELAY_URLS:
+            await host.configure(action="add", url=url)
+            await host.configure(action="connect", url=url)
+
+        a, b = await asyncio.gather(
+            *(
+                sockets.open_internal("buyer", None, "multirelay", name)
+                for name in ("merchant-a", "merchant-b")
+            )
+        )
+        assert a != b
+        requests = []
+        customers = [sdk.Keys.generate(), sdk.Keys.generate()]
+        merchants = [sdk.Keys.generate(), sdk.Keys.generate()]
+        for client, merchant in zip((a, b), merchants, strict=True):
+            filters = {"kinds": [4], "#p": [merchant.public_key().to_hex()]}
+            await send(client, "REQ", "orders", filters)
+            first, second = [await p.next("REQ") for p in peers]
+            assert first == second and first[2] == filters
+            requests.append(first[1])
+        assert requests[0] != requests[1]
+        assert [peer.connections for peer in peers] == [1, 1]
+        await host.configure(action="rotate")
+        await host.configure(action="access", public=False)
+        status = await host.configure(action="private-access", private=False)
+        assert status["internalClients"] == {"buyer": 2}
+        assert status["clients"] == status["subscriptions"] == 2
+
+        for i, client in enumerate((a, b)):
+            recipient = merchants[i].public_key()
+            ciphertext = sdk.nip04_encrypt(
+                customers[i].secret_key(), recipient, "order"
+            )
+            event = json.loads(
+                sdk.EventBuilder(sdk.Kind(4), ciphertext)
+                .tags([sdk.Tag.parse(["p", recipient.to_hex()])])
+                .sign_with_keys(customers[i])
+                .as_json()
+            )
+            for peer in peers:
+                # A misrouted message on the other wire must fail its filter.
+                await peer.send("EVENT", requests[1 - i], event)
+                await peer.send("EVENT", requests[i], event)
+                await peer.send("EOSE", requests[i])
+            assert await receive(client) == ["EVENT", "orders", event]
+            assert await receive(client) == ["EOSE", "orders"]
+
+        event = signed()
+        await send(a, "EVENT", event)
+        for peer in peers:
+            assert await peer.next("EVENT") == ["EVENT", event]
+        await peers[0].send("OK", event["id"], False, "blocked")
+        await peers[1].send("OK", event["id"], True, "")
+        assert await receive(a) == ["OK", event["id"], True, ""]
+
+        await sockets.close("buyer", None, a)
+        for peer in peers:
+            assert await peer.next("CLOSE") == ["CLOSE", requests[0]]
+        for peer in peers:
+            await peer.socket.close()
+        assert await receive(b) == ["NOTICE", "error: no upstream relays connected"]
+        await host.configure(action="connect", url=RELAY_URLS[0])
+        assert (await peers[0].next("REQ"))[1] == requests[1]
+        assert await receive(b) == ["NOTICE", "upstream relays connected"]
+        await sockets.close("buyer", None, b)
+        assert await peers[0].next("CLOSE") == ["CLOSE", requests[1]]
+        status = await host.get()
+        assert status["internalClients"] == {}
+        assert status["clients"] == status["subscriptions"] == 0
